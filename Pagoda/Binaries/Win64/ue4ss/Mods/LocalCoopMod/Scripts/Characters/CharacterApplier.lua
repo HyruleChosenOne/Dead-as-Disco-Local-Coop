@@ -556,6 +556,10 @@ function CharacterApplier.ScanAll()
         for _, pc in ipairs(pakChars) do
             local key = "csm:" .. tostring(pc.Name)
             local nk = UObjectUtils.NormalizeId(key)
+            if PakScanner.IsBlocked(key) then
+                seenKeys[nk] = true
+                Logger.Warn("CharacterApplier", "Skipping '%s': it crashed the game on a previous load.", tostring(pc.Name))
+            end
             if not seenKeys[nk] then
                 seenKeys[nk] = true
                 local clean = FormatCleanName(pc.Name)
@@ -674,6 +678,15 @@ end
 function CharacterApplier.ResolveAssets(entry)
     if not entry then return end
     if entry.IsPak then
+        if PakScanner.IsBlocked(entry.Key) then return end
+        local needsLoad = (entry.CosmeticDefPath and not UObjectUtils.IsValid(entry.Def))
+            or (entry.MeshPath and not UObjectUtils.IsValid(entry.Mesh))
+            or (entry.AnimBPPath and not UObjectUtils.IsValid(entry.PostProcessAnimClass))
+        if not needsLoad then return end
+
+        -- Async loading of a broken pak fails a few frames after LoadObject returns, so the guard
+        -- stays armed for a while before the character counts as safe.
+        PakScanner.BeginRiskyLoad(entry.Key, entry.Name)
         if entry.CosmeticDefPath and not UObjectUtils.IsValid(entry.Def) then
             entry.Def = PakScanner.LoadObject(entry.CosmeticDefPath)
         end
@@ -683,6 +696,7 @@ function CharacterApplier.ResolveAssets(entry)
         if entry.AnimBPPath and not UObjectUtils.IsValid(entry.PostProcessAnimClass) then
             entry.PostProcessAnimClass = PakScanner.LoadObject(entry.AnimBPPath)
         end
+        Scheduler.ReplaceDelay(8000, "CSM.LoadGuard", PakScanner.EndRiskyLoad)
     elseif entry.IsExperimental then
         if entry.MeshPath and not UObjectUtils.IsValid(entry.Mesh) then
             entry.Mesh = UObjectUtils.LoadObject(entry.MeshPath)

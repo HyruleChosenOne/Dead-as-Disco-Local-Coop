@@ -117,5 +117,26 @@ test("Perf books task time and summarises the heaviest entries", function()
     assert(Perf.GetSummary():find("Test:Ok", 1, true), Perf.GetSummary())
 end)
 
+test("CSM crash guard blocks a character that died mid-load on the next boot", function()
+    local U = require("Utils.UObjectUtils")
+    local dir = os.tmpname(); os.remove(dir); os.execute('mkdir -p "' .. dir .. '"')
+    local realRoot = U.GetModRootDir
+    U.GetModRootDir = function() return dir .. "/" end
+    package.loaded["Characters.PakScanner"] = nil
+    local PS = require("Characters.PakScanner")
+    assert(not PS.IsBlocked("csm:Snow"))
+    PS.BeginRiskyLoad("csm:Snow", "Snow")       -- game "crashes" here: guard never cleared
+    package.loaded["Characters.PakScanner"] = nil -- next boot
+    PS = require("Characters.PakScanner")
+    assert(PS.IsBlocked("csm:Snow"), "guard left behind must block the character")
+    assert(PS.TakeCrashNotice() == "Snow" and PS.TakeCrashNotice() == nil)
+    PS.BeginRiskyLoad("csm:Ok", "Ok"); PS.EndRiskyLoad()
+    package.loaded["Characters.PakScanner"] = nil
+    PS = require("Characters.PakScanner")
+    assert(PS.IsBlocked("csm:Snow") and not PS.IsBlocked("csm:Ok"), "survived loads stay allowed; blocks persist")
+    U.GetModRootDir = realRoot
+    os.execute('rm -rf "' .. dir .. '"')
+end)
+
 print(string.format("\n%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

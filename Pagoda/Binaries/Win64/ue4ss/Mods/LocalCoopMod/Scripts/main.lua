@@ -13,6 +13,7 @@ local CatalogService       = require("State.CatalogService")
 local ProfileStore         = require("State.ProfileStore")
 local PlayerStateIsolation = require("State.PlayerStateIsolation")
 local CharacterApplier     = require("Characters.CharacterApplier")
+local PakScanner           = require("Characters.PakScanner")
 local ViewportController   = require("Camera.ViewportController")
 local InputRouting         = require("Input.InputRouting")
 local ReviveSystem         = require("Gameplay.ReviveSystem")
@@ -63,6 +64,13 @@ local function ApplyFullP2Setup(p1Ctrl, p2Ctrl)
     ProfileStore.RehydrateFromCatalog()
 
     local p2Store = ProfileStore.GetP2()
+    local crashedChar = PakScanner.TakeCrashNotice()
+    if crashedChar then
+        Notify(string.format("%s crashed the game last time and is now disabled.", crashedChar), "Warning")
+    end
+    if PakScanner.IsBlocked(p2Store.CharacterKey) then
+        p2Store.CharacterKey = "Default"
+    end
     local charEntry = p2Store.CharacterKey and CharacterApplier.FindEntry(p2Store.CharacterKey) or nil
     if p2Store.CharacterKey and p2Store.CharacterKey ~= "Default"
         and (not CharacterApplier.IsEntryExperimental(charEntry) or CharacterApplier.IsExperimentalEnabled()) then

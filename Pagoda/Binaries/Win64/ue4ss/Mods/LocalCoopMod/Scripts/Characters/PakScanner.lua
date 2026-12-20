@@ -2,6 +2,7 @@
 
 local UObjectUtils = require("Utils.UObjectUtils")
 local Logger = require("Utils.Logger")
+local Json = require("Utils.Json")
 
 local PakScanner = {}
 
@@ -427,6 +428,72 @@ end
 
 function PakScanner.LoadObject(objPath)
     return UObjectUtils.LoadObject(objPath)
+end
+
+-- ============================================================================
+-- CSM CRASH GUARD
+-- A character pak cooked for an older engine build (e.g. before the UE 5.8 Winter Lights
+-- update) makes the engine's async loader raise a fatal error that no Lua code can catch.
+-- A marker file is written before a CSM's first load and cleared once it has survived; if
+-- the game dies in between, the next boot blocks that character instead of crashing again.
+-- ============================================================================
+
+local GUARD_FILE = "csm_load_guard.txt"
+local BLOCK_FILE = "csm_blocked.json"
+local Blocked = nil
+local PendingCrashNotice = nil
+
+local function GuardPath() return UObjectUtils.GetModRootDir() .. GUARD_FILE end
+local function BlockPath() return UObjectUtils.GetModRootDir() .. BLOCK_FILE end
+
+local function LoadBlocked()
+    if Blocked then return Blocked end
+    Blocked = {}
+    local data = Json.ReadFile(BlockPath())
+    if type(data) == "table" and type(data.Blocked) == "table" then
+        for k, v in pairs(data.Blocked) do Blocked[k] = v end
+    end
+
+    local f = io.open(GuardPath(), "r")
+    if f then
+        local key = f:read("*l")
+        local name = f:read("*l")
+        f:close()
+        os.remove(GuardPath())
+        if key and key ~= "" then
+            Blocked[key] = { Name = name or key, BlockedAt = os.date("%Y-%m-%d %H:%M") }
+            Json.WriteFile(BlockPath(), { Blocked = Blocked })
+            PendingCrashNotice = name or key
+            Logger.Warn("PakScanner",
+                "'%s' crashed the game while loading last session (usually a character mod built for an older game version). It is now hidden; delete %s to try it again.",
+                tostring(name or key), BLOCK_FILE)
+        end
+    end
+    return Blocked
+end
+
+function PakScanner.IsBlocked(key)
+    return key ~= nil and LoadBlocked()[key] ~= nil
+end
+
+-- Returns the display name of a character blocked at this boot (once), or nil.
+function PakScanner.TakeCrashNotice()
+    LoadBlocked()
+    local n = PendingCrashNotice
+    PendingCrashNotice = nil
+    return n
+end
+
+function PakScanner.BeginRiskyLoad(key, name)
+    local f = io.open(GuardPath(), "w")
+    if f then
+        f:write(tostring(key), "\n", tostring(name or key), "\n")
+        f:close()
+    end
+end
+
+function PakScanner.EndRiskyLoad()
+    os.remove(GuardPath())
 end
 
 return PakScanner
