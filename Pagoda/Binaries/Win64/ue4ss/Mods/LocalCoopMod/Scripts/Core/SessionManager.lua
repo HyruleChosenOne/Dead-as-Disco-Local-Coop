@@ -186,7 +186,7 @@ function SessionManager.RefreshControllers(force)
     Controllers[1] = nil
 
     local allControllers = nil
-    pcall(function() allControllers = FindAllOf("PlayerController") end)
+    pcall(function() allControllers = UObjectUtils.FindAllOf("PlayerController", 0) end)
     if allControllers then
         for _, pc in pairs(allControllers) do
             if UObjectUtils.IsLive(pc) then
@@ -314,7 +314,7 @@ function SessionManager.IsLevelEndActive()
     end
     local active = false
     pcall(function()
-        local widgets = FindAllOf("WBP_LevelEndScreen_C")
+        local widgets = UObjectUtils.FindAllOf("WBP_LevelEndScreen_C")
         if widgets then
             for _, w in pairs(widgets) do
                 if UObjectUtils.IsLive(w) then
@@ -377,7 +377,7 @@ function SessionManager.EnforceSingletonP2()
         if not inGameplay or not UObjectUtils.IsValid(currentWorld) then return end
 
         local gs = UObjectUtils.GetGameplayStatics()
-        local allControllers = FindAllOf("PlayerController")
+        local allControllers = UObjectUtils.FindAllOf("PlayerController")
         if allControllers then
             for _, ctrl in pairs(allControllers) do
                 if UObjectUtils.IsLive(ctrl) then

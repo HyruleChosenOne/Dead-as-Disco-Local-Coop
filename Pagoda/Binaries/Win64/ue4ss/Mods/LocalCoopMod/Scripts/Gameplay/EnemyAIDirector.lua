@@ -224,7 +224,7 @@ function EnemyAIDirector.RedirectAllEnemiesOffDowned(downedPawn, rescuerPawn)
     if not (UObjectUtils.IsLive(downedPawn) and UObjectUtils.IsLive(rescuerPawn)) then return end
 
     pcall(function()
-        local pagAI = FindAllOf("PagodaAIComponent")
+        local pagAI = UObjectUtils.FindAllOf("PagodaAIComponent")
         if pagAI then
             for _, comp in pairs(pagAI) do
                 if UObjectUtils.IsValid(comp) then
@@ -235,7 +235,7 @@ function EnemyAIDirector.RedirectAllEnemiesOffDowned(downedPawn, rescuerPawn)
     end)
 
     pcall(function()
-        local aiCtrls = FindAllOf("AIController")
+        local aiCtrls = UObjectUtils.FindAllOf("AIController")
         if aiCtrls then
             for _, ai in pairs(aiCtrls) do
                 if UObjectUtils.IsLive(ai) then
@@ -278,7 +278,7 @@ end
 
 local function BalanceEnemiesBetweenPlayers(p1Pawn, p2Pawn, now)
     local pagAI = nil
-    pcall(function() pagAI = FindAllOf("PagodaAIComponent") end)
+    pcall(function() pagAI = UObjectUtils.FindAllOf("PagodaAIComponent") end)
     if not pagAI then return end
 
     local enemies = {}

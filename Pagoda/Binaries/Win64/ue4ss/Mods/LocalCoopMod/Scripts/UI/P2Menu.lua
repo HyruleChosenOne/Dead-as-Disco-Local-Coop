@@ -2,6 +2,7 @@
 -- Polls P2's controller exclusively while locking P2 gameplay input so P1 stays uninterrupted.
 
 local UObjectUtils = require("Utils.UObjectUtils")
+local Perf = require("Utils.Perf")
 local Logger = require("Utils.Logger")
 local Scheduler = require("Core.Scheduler")
 local HookRegistry = require("Core.HookRegistry")
@@ -327,7 +328,7 @@ local function EnsureBuilt(ownerPC)
             local htImg = StaticConstructObject(cls.Image, wt)
             pcall(function()
                 htImg:SetBrushFromTexture(halftoneTex, false)
-                htImg:SetColorAndOpacity({ R = 0.85, G = 0.14, B = 0.65, A = 0.16 })
+                htImg:SetColorAndOpacity({ R = 1.0, G = 0.16, B = 0.62, A = 0.07 })
             end)
             local htSlot = modalOv:AddChildToOverlay(htImg)
             pcall(function() htSlot:SetHorizontalAlignment(0); htSlot:SetVerticalAlignment(0) end)
@@ -513,7 +514,7 @@ local function EnsureBuilt(ownerPC)
 
         -- Visual 4-Direction Equip Diamond (Tabs 2 & 3)
         local sgBox = StaticConstructObject(cls.SizeBox, wt)
-        pcall(function() sgBox:SetHeightOverride(86.0) end)
+        pcall(function() sgBox:SetHeightOverride(108.0) end)
         local sgSlot = workV:AddChildToVerticalBox(sgBox)
         pcall(function() sgSlot:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 5 }) end)
         UI.SlotGridWrap = sgBox
@@ -523,7 +524,7 @@ local function EnsureBuilt(ownerPC)
 
         local function BuildDiamondNode(nodeIdx)
             local nBtn, nCard = UITheme.MakeCleanButtonCard(
-                wt, cls, UITheme.Colors.SurfaceCard, 6.0, UITheme.Colors.HairlineSubtle, 1.0, 6, 3, 6, 3
+                wt, cls, UITheme.Colors.SurfaceCard, 2.0, UITheme.Colors.HairlineSubtle, 1.0, 7, 2, 7, 2
             )
             local nH = StaticConstructObject(cls.HBox, wt)
             nCard:SetContent(nH)
@@ -531,7 +532,7 @@ local function EnsureBuilt(ownerPC)
             local iconBox, iconImg = nil, nil
             if UObjectUtils.IsValid(cls.Image) then
                 iconBox = StaticConstructObject(cls.SizeBox, wt)
-                pcall(function() iconBox:SetWidthOverride(24.0); iconBox:SetHeightOverride(24.0) end)
+                pcall(function() iconBox:SetWidthOverride(20.0); iconBox:SetHeightOverride(20.0) end)
                 iconImg = StaticConstructObject(cls.Image, wt)
                 iconBox:AddChild(iconImg)
                 pcall(function() iconBox:SetVisibility(1) end)
@@ -896,7 +897,7 @@ local function EnsureBuilt(ownerPC)
         eqWrap:AddChild(eqBtn)
         local eqTxt = StaticConstructObject(cls.Text, wt)
         UITheme.StyleText(eqTxt, 9, UITheme.Fonts.Secondary, UITheme.Colors.TextDark, false, 1)
-        UITheme.SetText(eqTxt, "EQUIP  [A]")
+        UITheme.SetText(eqTxt, "A  EQUIP")
         eqCard:SetContent(eqTxt)
         footH:AddChildToHorizontalBox(eqWrap)
         UI.EquipBtn = eqBtn
@@ -946,7 +947,7 @@ local function RebuildTabModel()
                 PillText = "RESCAN",
                 PillBg = UITheme.Colors.MagentaSoft,
                 PillFg = UITheme.Colors.Magenta,
-                ActionLabel = "SCAN  [A]",
+                ActionLabel = "A  SCAN",
                 Tag = "PAK SCANNER",
                 TagBg = UITheme.Colors.MagentaSoft,
                 TagFg = UITheme.Colors.Magenta,
@@ -982,7 +983,7 @@ local function RebuildTabModel()
                         PillBg = badgeBg,
                         PillFg = badgeFg,
                         IsEquipped = isCur,
-                        ActionLabel = isCur and "EQUIPPED" or "APPLY  [A]",
+                        ActionLabel = isCur and "EQUIPPED" or "A  APPLY",
                         Tag = entry.IsExperimental and ("EXP " .. (entry.Badge or "MODEL")) or (isCSM and "CSM MOD" or "VANILLA"),
                         TagBg = badgeBg,
                         TagFg = badgeFg,
@@ -1003,7 +1004,7 @@ local function RebuildTabModel()
                     PillBg = isAct and UITheme.Colors.EmeraldSoft or UITheme.Colors.Transparent,
                     PillFg = isAct and UITheme.Colors.Emerald or UITheme.Colors.TextMuted,
                     IsEquipped = isAct,
-                    ActionLabel = "APPLY  [A]",
+                    ActionLabel = "A  APPLY",
                     Tag = "OUTFIT PRESET",
                     TagBg = UITheme.Colors.EmeraldSoft,
                     TagFg = UITheme.Colors.Emerald,
@@ -1032,7 +1033,7 @@ local function RebuildTabModel()
                         PillBg = isEq and UITheme.Colors.EmeraldSoft or (showPrefix and UITheme.Colors.CyanSoft or UITheme.Colors.Transparent),
                         PillFg = isEq and UITheme.Colors.Emerald or (showPrefix and UITheme.Colors.Cyan or UITheme.Colors.TextMuted),
                         IsEquipped = isEq,
-                        ActionLabel = "EQUIP  [A]",
+                        ActionLabel = "A  EQUIP",
                         Tag = slotTag,
                         TagBg = UITheme.Colors.CyanSoft,
                         TagFg = UITheme.Colors.Cyan,
@@ -1051,7 +1052,7 @@ local function RebuildTabModel()
                 PillBg = UITheme.Colors.GoldSoft,
                 PillFg = UITheme.Colors.Gold,
                 IsEquipped = (CharacterApplier.CurrentTintMode ~= "Off"),
-                ActionLabel = "CYCLE  [A]",
+                ActionLabel = "A  CYCLE",
                 Tag = "VISUAL TINT",
                 TagBg = UITheme.Colors.GoldSoft,
                 TagFg = UITheme.Colors.Gold,
@@ -1068,7 +1069,7 @@ local function RebuildTabModel()
                     PillBg = isPal and UITheme.Colors.EmeraldSoft or UITheme.Colors.Transparent,
                     PillFg = isPal and UITheme.Colors.Emerald or UITheme.Colors.TextMuted,
                     IsEquipped = isPal,
-                    ActionLabel = "APPLY  [A]",
+                    ActionLabel = "A  APPLY",
                     Tag = "PALETTE",
                     TagBg = UITheme.Colors.CyanSoft,
                     TagFg = pal.Color or UITheme.Colors.Cyan,
@@ -1097,7 +1098,7 @@ local function RebuildTabModel()
                     PillBg = isAct and UITheme.Colors.EmeraldSoft or UITheme.Colors.GoldSoft,
                     PillFg = isAct and UITheme.Colors.Emerald or UITheme.Colors.Gold,
                     IsEquipped = isAct,
-                    ActionLabel = "APPLY  [A]",
+                    ActionLabel = "A  APPLY",
                     Tag = "LOADOUT PRESET",
                     TagBg = UITheme.Colors.GoldSoft,
                     TagFg = UITheme.Colors.Gold,
@@ -1124,7 +1125,7 @@ local function RebuildTabModel()
                     PillFg = isHere and UITheme.Colors.Emerald or (conflict and UITheme.Colors.Amber or idolStyle.Color),
                     IsEquipped = isHere,
                     HasConflict = conflict,
-                    ActionLabel = conflict and "SWAP  [A]" or "EQUIP  [A]",
+                    ActionLabel = conflict and "A  SWAP" or "A  EQUIP",
                     Tag = idolStyle.Full,
                     TagBg = idolStyle.Soft,
                     TagFg = idolStyle.Color,
@@ -1156,7 +1157,7 @@ local function RebuildTabModel()
                 PillFg = isHere and UITheme.Colors.Emerald or (conflict and UITheme.Colors.Amber or UITheme.Colors.TextMuted),
                 IsEquipped = isHere,
                 HasConflict = conflict,
-                ActionLabel = conflict and "SWAP  [A]" or "ASSIGN  [A]",
+                ActionLabel = conflict and "A  SWAP" or "A  ASSIGN",
                 Tag = "DANCE",
                 TagBg = UITheme.Colors.GoldSoft,
                 TagFg = UITheme.Colors.Gold,
@@ -1192,7 +1193,7 @@ local function RebuildTabModel()
             PillBg = allOn and UITheme.Colors.EmeraldSoft or UITheme.Colors.GoldSoft,
             PillFg = allOn and UITheme.Colors.Emerald or UITheme.Colors.Gold,
             IsEquipped = allOn,
-            ActionLabel = allOn and "RESET  [A]" or "UNLOCK ALL  [A]",
+            ActionLabel = allOn and "A  RESET" or "A  UNLOCK ALL",
             Tag = "UPGRADES",
             TagBg = UITheme.Colors.EmeraldSoft,
             TagFg = UITheme.Colors.Emerald,
@@ -1216,7 +1217,7 @@ local function RebuildTabModel()
                 PillBg = isOn and UITheme.Colors.EmeraldSoft or UITheme.Colors.TrackDark,
                 PillFg = isOn and UITheme.Colors.Emerald or UITheme.Colors.TextMuted,
                 IsEquipped = isOn,
-                ActionLabel = isOn and "DISABLE  [A]" or "ENABLE  [A]",
+                ActionLabel = isOn and "A  DISABLE" or "A  ENABLE",
                 Tag = idolStyle.Full,
                 TagBg = idolStyle.Soft,
                 TagFg = idolStyle.Color,
@@ -1238,7 +1239,7 @@ local function RebuildTabModel()
                     PillText = ViewportController.GetScreenModeShortTag(),
                     PillBg = UITheme.Colors.CyanSoft,
                     PillFg = UITheme.Colors.Cyan,
-                    ActionLabel = "CYCLE  [A]",
+                    ActionLabel = "A  CYCLE",
                     Tag = "CAMERA",
                     TagBg = UITheme.Colors.CyanSoft,
                     TagFg = UITheme.Colors.Cyan,
@@ -1256,7 +1257,7 @@ local function RebuildTabModel()
                     PillBg = fovOn and UITheme.Colors.CyanSoft or UITheme.Colors.TrackDark,
                     PillFg = fovOn and UITheme.Colors.Cyan or UITheme.Colors.TextMuted,
                     IsEquipped = fovOn,
-                    ActionLabel = "CYCLE  [A]",
+                    ActionLabel = "A  CYCLE",
                     Tag = "CAMERA FOV",
                     TagBg = UITheme.Colors.CyanSoft,
                     TagFg = UITheme.Colors.Cyan,
@@ -1273,7 +1274,7 @@ local function RebuildTabModel()
                     PillText = hudScalePct .. "%",
                     PillBg = UITheme.Colors.GoldSoft,
                     PillFg = UITheme.Colors.Gold,
-                    ActionLabel = "STEP  [A]",
+                    ActionLabel = "A  STEP",
                     Tag = "VANILLA HUD",
                     TagBg = UITheme.Colors.GoldSoft,
                     TagFg = UITheme.Colors.Gold,
@@ -1293,7 +1294,7 @@ local function RebuildTabModel()
                     PillBg = circlesOn and UITheme.Colors.CyanSoft or UITheme.Colors.TrackDark,
                     PillFg = circlesOn and UITheme.Colors.Cyan or UITheme.Colors.TextMuted,
                     IsEquipped = circlesOn,
-                    ActionLabel = "TOGGLE  [A]",
+                    ActionLabel = "A  TOGGLE",
                     Tag = "ARENA MARKERS",
                     TagBg = UITheme.Colors.CyanSoft,
                     TagFg = UITheme.Colors.Cyan,
@@ -1314,7 +1315,7 @@ local function RebuildTabModel()
                     PillBg = dynCamOn and UITheme.Colors.CyanSoft or UITheme.Colors.TrackDark,
                     PillFg = dynCamOn and UITheme.Colors.Cyan or UITheme.Colors.TextMuted,
                     IsEquipped = dynCamOn,
-                    ActionLabel = "TOGGLE  [A]",
+                    ActionLabel = "A  TOGGLE",
                     Tag = "SHARED CAMERA",
                     TagBg = UITheme.Colors.CyanSoft,
                     TagFg = UITheme.Colors.Cyan,
@@ -1334,7 +1335,7 @@ local function RebuildTabModel()
                     PillBg = leashOn and UITheme.Colors.CyanSoft or UITheme.Colors.TrackDark,
                     PillFg = leashOn and UITheme.Colors.Cyan or UITheme.Colors.TextMuted,
                     IsEquipped = leashOn,
-                    ActionLabel = "TOGGLE  [A]",
+                    ActionLabel = "A  TOGGLE",
                     Tag = "SHARED CAMERA",
                     TagBg = UITheme.Colors.CyanSoft,
                     TagFg = UITheme.Colors.Cyan,
@@ -1348,7 +1349,7 @@ local function RebuildTabModel()
                     PillText = "SWAP",
                     PillBg = UITheme.Colors.GoldSoft,
                     PillFg = UITheme.Colors.Gold,
-                    ActionLabel = "TOGGLE  [A]",
+                    ActionLabel = "A  TOGGLE",
                     Tag = "INPUT",
                     TagBg = UITheme.Colors.GoldSoft,
                     TagFg = UITheme.Colors.Gold,
@@ -1363,7 +1364,7 @@ local function RebuildTabModel()
                     PillBg = expOn and UITheme.Colors.AmberSoft or UITheme.Colors.TrackDark,
                     PillFg = expOn and UITheme.Colors.Amber or UITheme.Colors.TextMuted,
                     IsEquipped = expOn,
-                    ActionLabel = "TOGGLE  [A]",
+                    ActionLabel = "A  TOGGLE",
                     Tag = "EXPERIMENTAL",
                     TagBg = UITheme.Colors.AmberSoft,
                     TagFg = UITheme.Colors.Amber,
@@ -1380,7 +1381,7 @@ local function RebuildTabModel()
                 PillText = "WARP",
                 PillBg = UITheme.Colors.CyanSoft,
                 PillFg = UITheme.Colors.Cyan,
-                ActionLabel = "WARP  [A]",
+                ActionLabel = "A  WARP",
                 Tag = "SESSION",
                 TagBg = UITheme.Colors.CyanSoft,
                 TagFg = UITheme.Colors.Cyan,
@@ -1397,7 +1398,7 @@ local function RebuildTabModel()
                 PillText = "LEAVE",
                 PillBg = UITheme.Colors.CrimsonSoft,
                 PillFg = UITheme.Colors.Crimson,
-                ActionLabel = "LEAVE  [A]",
+                ActionLabel = "A  LEAVE",
                 Tag = "DROP-OUT",
                 TagBg = UITheme.Colors.CrimsonSoft,
                 TagFg = UITheme.Colors.Crimson,
@@ -1440,7 +1441,7 @@ local function RebuildTabModel()
                 TagBg = UITheme.Colors.CyanSoft,
                 TagFg = UITheme.Colors.Cyan,
                 Meta = string.format("Scale=%.2f SplitFallback=%s", hudSt.SharedScale, tostring(hudSt.SplitFallbackMounted)),
-                Description = "Select [A] to rebuild Player 2's native HUD bindings.",
+                Description = "Press A to rebuild Player 2's native HUD bindings.",
                 OnActivate = function() VanillaHUD.Rebuild() end,
             }
             items[#items + 1] = {
@@ -1459,6 +1460,17 @@ local function RebuildTabModel()
                     and ("Unresolved: " .. table.concat(hookSum.MissingList, ", "))
                     or "All registered hooks resolved cleanly.",
                 OnActivate = function() HookRegistry.ReportMissingHooks("DiagnosticsRefresh") end,
+            }
+            items[#items + 1] = {
+                Name = "Mod frame cost (last 30 s)",
+                PillText = "PERF",
+                PillBg = UITheme.Colors.VioletSoft,
+                PillFg = UITheme.Colors.Violet,
+                Tag = "PERFORMANCE",
+                TagBg = UITheme.Colors.VioletSoft,
+                TagFg = UITheme.Colors.Violet,
+                Meta = "Heaviest scheduler tasks, hooks and object scans",
+                Description = Perf.GetSummary(),
             }
 
             local p1Pawn, p2Pawn = SessionManager.GetP1Pawn(), SessionManager.GetP2Pawn()
@@ -1605,12 +1617,12 @@ local function RefreshUI()
                 local slotZero = nodeIdx - 1
                 if isDance then
                     targeted = (State.SubIndex == nodeIdx)
-                    hdrStr = dirLabels[nodeIdx] .. "  [D" .. nodeIdx .. "]"
+                    hdrStr = dirLabels[nodeIdx] .. "  D" .. nodeIdx
                     slotDef = p2.DanceSlots[slotZero]
                     valStr = UITheme.Truncate(ProfileStore.GetSlotDisplayName(slotDef), 14)
                 else
                     targeted = (State.SubIndex == (nodeIdx + 1))
-                    hdrStr = dirLabels[nodeIdx] .. "  [ATK " .. nodeIdx .. "]"
+                    hdrStr = dirLabels[nodeIdx] .. "  ATK " .. nodeIdx
                     slotDef = p2.BossAbilitySlots[slotZero]
                     valStr = UITheme.Truncate(ProfileStore.GetSlotDisplayName(slotDef), 14)
                 end
@@ -1783,7 +1795,7 @@ local function RefreshUI()
         UITheme.SetText(UI.DetailTitle, UITheme.Truncate(cur.Name or "", 44))
         UITheme.SetText(UI.DetailMeta, UITheme.Truncate(cur.Meta or "", 68))
         UITheme.SetText(UI.DetailDesc, UITheme.Truncate(cur.Description or "", 148))
-        local actionLbl = cur.ActionLabel or "EQUIP  [A]"
+        local actionLbl = cur.ActionLabel or "A  EQUIP"
         if actionLbl == "EQUIPPED" then
             UITheme.SetFill(UI.EquipCard, UITheme.Colors.EmeraldSoft)
             UITheme.SetOutlineColor(UI.EquipCard, UITheme.Colors.Emerald, 1.2)
@@ -1802,7 +1814,7 @@ local function RefreshUI()
         UITheme.SetFill(UI.EquipCard, UITheme.Colors.Gold)
         UITheme.SetOutlineColor(UI.EquipCard, UITheme.Colors.TextDark, 1.2)
         UITheme.SetTextColor(UI.EquipText, UITheme.Colors.TextDark)
-        UITheme.SetText(UI.EquipText, "EQUIP  [A]")
+        UITheme.SetText(UI.EquipText, "A  EQUIP")
     end
 
     if needsIconWarmup and not IconWarmupQueued then
@@ -1874,7 +1886,7 @@ local function SetPauseAndMusicForMenu(shouldPause)
         State.PausedGameForMenu = true
         State.PausedSongComps = {}
         pcall(function()
-            local songComps = FindAllOf("PagodaSongPlayerComponent")
+            local songComps = UObjectUtils.FindAllOf("PagodaSongPlayerComponent")
             if songComps then
                 for _, sc in pairs(songComps) do
                     if UObjectUtils.IsValid(sc) then

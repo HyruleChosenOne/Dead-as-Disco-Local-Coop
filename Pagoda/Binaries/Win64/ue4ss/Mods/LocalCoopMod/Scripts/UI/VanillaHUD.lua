@@ -222,7 +222,7 @@ local function FindP2GameLayoutAndHUD()
     end
 
     pcall(function()
-        local layouts = FindAllOf("PagodaUILayoutWidget")
+        local layouts = UObjectUtils.FindAllOf("PagodaUILayoutWidget")
         if layouts then
             for _, lay in pairs(layouts) do
                 if UObjectUtils.IsLive(lay) then
@@ -254,7 +254,7 @@ local function FindP2GameLayoutAndHUD()
 
         if not hasNativeHUD then
             for _, clsName in ipairs({ "WBP_HUDCanvas_C", "WBP_GameHUD_C", "WBP_InfiniteDiscoHUD_C", "WBP_TowerHUD_C" }) do
-                local list = FindAllOf(clsName)
+                local list = UObjectUtils.FindAllOf(clsName)
                 if list then
                     for _, w in pairs(list) do
                         if UObjectUtils.IsLive(w) then
@@ -697,7 +697,7 @@ function VanillaHUD.SyncCombatIndicators()
 
     pcall(function()
         -- 1. Ensure PagodaSettingsShared has Attack/Takedown/Offscreen indicators enabled for both players
-        local sharedSettings = FindAllOf("PagodaSettingsShared")
+        local sharedSettings = UObjectUtils.FindAllOf("PagodaSettingsShared")
         if sharedSettings then
             for _, s in pairs(sharedSettings) do
                 if UObjectUtils.IsValid(s) then
@@ -716,7 +716,7 @@ function VanillaHUD.SyncCombatIndicators()
         -- 2. Register any live enemy BP_TimedIndicatorsComponent_C with both P1 and P2 controllers once
         local isArena = ViewportController.IsArenaCameraActive()
         local p2Key = UObjectUtils.GetKey(p2Ctrl)
-        local timedComps = FindAllOf("BP_TimedIndicatorsComponent_C")
+        local timedComps = UObjectUtils.FindAllOf("BP_TimedIndicatorsComponent_C")
         if timedComps and p2Key then
             for _, comp in pairs(timedComps) do
                 if UObjectUtils.IsLive(comp) then
@@ -736,7 +736,7 @@ function VanillaHUD.SyncCombatIndicators()
         end
 
         -- 3. Ensure all live WBP_NPCIndicator_Attack_Master_C widgets display prompts for P1 & P2
-        local attackWidgets = FindAllOf("WBP_NPCIndicator_Attack_Master_C")
+        local attackWidgets = UObjectUtils.FindAllOf("WBP_NPCIndicator_Attack_Master_C")
         if attackWidgets then
             for _, w in pairs(attackWidgets) do
                 if UObjectUtils.IsLive(w) then
@@ -747,7 +747,7 @@ function VanillaHUD.SyncCombatIndicators()
 
         -- 4. In Arena Camera mode, keep P1's IndicatorLayer visible so projected attack rings always render
         if isArena then
-            local hudCanvases = FindAllOf("WBP_HUDCanvas_C")
+            local hudCanvases = UObjectUtils.FindAllOf("WBP_HUDCanvas_C")
             if hudCanvases then
                 for _, hc in pairs(hudCanvases) do
                     if UObjectUtils.IsLive(hc) then

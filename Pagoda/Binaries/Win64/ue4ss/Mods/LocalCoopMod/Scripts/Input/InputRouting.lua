@@ -361,7 +361,7 @@ end
 local function FindActivePauseMenus()
     local p1Menu, p2Menu = nil, nil
     pcall(function()
-        local menus = FindAllOf("WBP_PauseMenu_Main_C")
+        local menus = UObjectUtils.FindAllOf("WBP_PauseMenu_Main_C")
         if not menus then return end
         for _, pm in pairs(menus) do
             if UObjectUtils.IsLive(pm) then
@@ -408,7 +408,7 @@ local function GetOrderedLayouts()
 
     local ordered, otherLayouts = {}, {}
     pcall(function()
-        local layouts = FindAllOf("PagodaUILayoutWidget")
+        local layouts = UObjectUtils.FindAllOf("PagodaUILayoutWidget")
         if not layouts then return end
         for _, lay in pairs(layouts) do
             if UObjectUtils.IsLive(lay) then
@@ -521,6 +521,35 @@ local NATIVE_MENU_WIDGETS = {
     "WBP_LevelEndScreen_C",
 }
 
+-- Native menu instances are tracked instead of scanned: AddToViewport reports new ones and a
+-- round-robin pass discovers one class per check, so a menu check never walks GUObjectArray
+-- more than once (it used to scan every class above, ~50 object-array walks per second).
+local NATIVE_MENU_SET = {}
+for _, clsName in ipairs(NATIVE_MENU_WIDGETS) do NATIVE_MENU_SET[clsName] = true end
+local KnownMenuWidgets = {} -- [key] = widget
+local MenuDiscoveryIdx = 0
+
+local function TrackMenuWidget(w)
+    local k = UObjectUtils.GetKey(w)
+    if k then KnownMenuWidgets[k] = w end
+end
+
+function InputRouting.NoteViewportWidget(w)
+    if not UObjectUtils.IsLive(w) then return end
+    local clsName = ""
+    pcall(function() clsName = w:GetClass():GetFName():ToString() end)
+    if NATIVE_MENU_SET[clsName] then TrackMenuWidget(w) end
+end
+
+local function DiscoverNextMenuClass()
+    MenuDiscoveryIdx = (MenuDiscoveryIdx % #NATIVE_MENU_WIDGETS) + 1
+    local list = UObjectUtils.FindAllOf(NATIVE_MENU_WIDGETS[MenuDiscoveryIdx], 5.0)
+    if not list then return end
+    for _, w in pairs(list) do
+        if UObjectUtils.IsLive(w) then TrackMenuWidget(w) end
+    end
+end
+
 function InputRouting.IsWidgetVisiblyActive(w)
     if not UObjectUtils.IsLive(w) then return false end
     local vis = 0
@@ -579,15 +608,13 @@ function InputRouting.IsAnyNativeMenuOpen()
 
     local found = false
     pcall(function()
-        for _, clsName in ipairs(NATIVE_MENU_WIDGETS) do
-            local list = FindAllOf(clsName)
-            if list then
-                for _, w in pairs(list) do
-                    if InputRouting.IsWidgetVisiblyActive(w) then
-                        found = true
-                        return
-                    end
-                end
+        DiscoverNextMenuClass()
+        for k, w in pairs(KnownMenuWidgets) do
+            if not UObjectUtils.IsLive(w) then
+                KnownMenuWidgets[k] = nil
+            elseif InputRouting.IsWidgetVisiblyActive(w) then
+                found = true
+                return
             end
         end
     end)
@@ -865,7 +892,7 @@ function InputRouting.OpenPauseMenuOnP1(pauseMenuClass)
             end)
         end
         if not UObjectUtils.IsValid(p1Layout) then
-            local layouts = FindAllOf("PagodaUILayoutWidget")
+            local layouts = UObjectUtils.FindAllOf("PagodaUILayoutWidget", 0)
             if layouts then
                 for _, l in pairs(layouts) do
                     if UObjectUtils.IsLive(l) then
@@ -1248,6 +1275,7 @@ local function EnsureNativeMenuInputMode(p1, focusWidget)
 end
 
 function InputRouting.ResetMenuState()
+    KnownMenuWidgets = {}
     WasNativeMenuOpen = false
     WasPausedLastTick = false
     LastNativeMenuTopKey = nil
@@ -1496,7 +1524,7 @@ end
 function InputRouting.TryResumePauseMenu()
     local resumed = false
     pcall(function()
-        local menus = FindAllOf("WBP_PauseMenu_Main_C")
+        local menus = UObjectUtils.FindAllOf("WBP_PauseMenu_Main_C", 0)
         if menus then
             for _, pm in pairs(menus) do
                 if UObjectUtils.IsLive(pm) then
@@ -1539,7 +1567,7 @@ function InputRouting.TryOpenDiveBarStationForP2()
     if not p2Pawn then return false end
 
     local maxSq = 420.0 * 420.0
-    local cosSt = FindAllOf("BP_DiveBar_Interact_Cosmetics_C")
+    local cosSt = UObjectUtils.FindAllOf("BP_DiveBar_Interact_Cosmetics_C", 0)
     if cosSt then
         for _, st in pairs(cosSt) do
             if UObjectUtils.IsLive(st) and UObjectUtils.GetDistanceSq(p2Pawn, st) <= maxSq then
@@ -1548,7 +1576,7 @@ function InputRouting.TryOpenDiveBarStationForP2()
             end
         end
     end
-    local skSt = FindAllOf("BP_DiveBar_Interact_SkillTree_C")
+    local skSt = UObjectUtils.FindAllOf("BP_DiveBar_Interact_SkillTree_C", 0)
     if skSt then
         for _, st in pairs(skSt) do
             if UObjectUtils.IsLive(st) and UObjectUtils.GetDistanceSq(p2Pawn, st) <= maxSq then

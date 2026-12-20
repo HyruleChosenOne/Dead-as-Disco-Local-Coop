@@ -6,6 +6,7 @@
 local UObjectUtils = require("Utils.UObjectUtils")
 local Logger = require("Utils.Logger")
 local Scheduler = require("Core.Scheduler")
+local Perf = require("Utils.Perf")
 
 local HookRegistry = {}
 
@@ -55,10 +56,20 @@ local function RegisterInternal(kind, funcPath, preFn, postFn, opts)
         return false
     end
 
+    -- UE4SS picks the hook type from FUNC_Native (0x400), not from the path: a /Script/ event
+    -- implemented in Blueprint (e.g. PagodaCharacter:OnHealthChanged) gets a script hook too.
     local isNativePath = (funcPath:sub(1, 8) == "/Script/")
+    if isNativePath then
+        local okFlags, flags = pcall(function() return fnObj:GetFunctionFlags() end)
+        if okFlags and type(flags) == "number" and math.floor(flags / 0x400) % 2 == 0 then
+            isNativePath = false
+        end
+    end
+
+    local perfTag = "Hook:" .. (funcPath:match("([^%.:]+:[^:]+)$") or funcPath)
 
     local function RunPre(...)
-        local okPre, errPre = pcall(preFn, ...)
+        local okPre, errPre = Perf.Run(perfTag, preFn, ...)
         if not okPre then
             rec.Errors = rec.Errors + 1
             Logger.Warn("HookPre:" .. funcPath, "%s", tostring(errPre))
@@ -66,7 +77,7 @@ local function RegisterInternal(kind, funcPath, preFn, postFn, opts)
     end
 
     local function RunPostNow(...)
-        local okPost, errPost = pcall(postFn, ...)
+        local okPost, errPost = Perf.Run(perfTag, postFn, ...)
         if not okPost then
             rec.Errors = rec.Errors + 1
             Logger.Warn("HookPost:" .. funcPath, "%s", tostring(errPost))
@@ -85,7 +96,7 @@ local function RegisterInternal(kind, funcPath, preFn, postFn, opts)
             args = { c1, c2, c3, c4, n = 4 }
         end
         Scheduler.Defer("Post:" .. funcPath, function()
-            local okP, errP = pcall(postFn, table.unpack(args, 1, args.n))
+            local okP, errP = Perf.Run(perfTag, postFn, table.unpack(args, 1, args.n))
             if not okP then
                 rec.Errors = rec.Errors + 1
                 Logger.Warn("HookPostDef:" .. funcPath, "%s", tostring(errP))
@@ -93,8 +104,8 @@ local function RegisterInternal(kind, funcPath, preFn, postFn, opts)
         end, bindGen)
     end
 
-    -- UE4SS semantics: for /Script/ (native) UFunctions arg #2 runs before and arg #3 after the call.
-    -- For Blueprint UFunctions arg #2 runs AFTER the call and arg #3 is ignored, so both stages are
+    -- UE4SS semantics: for native UFunctions arg #2 runs before and arg #3 after the call.
+    -- For script (Blueprint) UFunctions arg #2 runs AFTER the call and arg #3 is ignored, so both stages are
     -- chained in one callback. Callbacks never return a value: any non-nil return would override
     -- the UFunction's return value.
     local okReg, regErr = pcall(function()

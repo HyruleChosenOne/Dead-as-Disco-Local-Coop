@@ -30,19 +30,23 @@ UITheme.NativeTextures = {
     TabCoop        = "/Game/Pagoda/UI/Art/SettingMenu/icon_gameplay.icon_gameplay",
 }
 
+-- Deep "club ink" surfaces so the neon accents and the game's fonts carry the look, as in the
+-- game's own HUD over its dark stages; the purple tint keeps it on-brand without washing out text.
+UITheme.CornerRadius = 2.0
+
 UITheme.Colors = {
     Transparent     = { R = 0.000, G = 0.000, B = 0.000, A = 0.00 },
-    PanelBackdrop   = { R = 0.048, G = 0.022, B = 0.095, A = 0.95 },
-    RailBackdrop    = { R = 0.030, G = 0.014, B = 0.064, A = 0.98 },
-    SurfaceCard     = { R = 0.092, G = 0.046, B = 0.172, A = 0.88 },
-    SurfaceRaised   = { R = 0.135, G = 0.068, B = 0.245, A = 0.94 },
-    SurfaceSelected = { R = 0.215, G = 0.072, B = 0.335, A = 0.98 },
-    SurfaceEquipped = { R = 0.042, G = 0.165, B = 0.155, A = 0.92 },
-    SurfaceConflict = { R = 0.215, G = 0.120, B = 0.038, A = 0.90 },
-    TrackDark       = { R = 0.055, G = 0.028, B = 0.115, A = 0.96 },
+    PanelBackdrop   = { R = 0.022, G = 0.012, B = 0.042, A = 0.95 },
+    RailBackdrop    = { R = 0.012, G = 0.007, B = 0.026, A = 0.97 },
+    SurfaceCard     = { R = 0.052, G = 0.028, B = 0.088, A = 0.92 },
+    SurfaceRaised   = { R = 0.080, G = 0.042, B = 0.130, A = 0.95 },
+    SurfaceSelected = { R = 0.150, G = 0.036, B = 0.190, A = 0.98 },
+    SurfaceEquipped = { R = 0.022, G = 0.110, B = 0.105, A = 0.94 },
+    SurfaceConflict = { R = 0.160, G = 0.085, B = 0.022, A = 0.92 },
+    TrackDark       = { R = 0.030, G = 0.016, B = 0.060, A = 0.96 },
 
     MarqueePink     = { R = 1.000, G = 0.120, B = 0.560, A = 0.96 },
-    HairlineSubtle  = { R = 0.860, G = 0.580, B = 1.000, A = 0.14 },
+    HairlineSubtle  = { R = 0.860, G = 0.580, B = 1.000, A = 0.10 },
     HairlineBright  = { R = 1.000, G = 0.300, B = 0.720, A = 0.34 },
     DividerLine     = { R = 0.900, G = 0.450, B = 1.000, A = 0.14 },
 
@@ -62,8 +66,8 @@ UITheme.Colors = {
     VioletSoft      = { R = 0.760, G = 0.420, B = 1.000, A = 0.24 },
 
     TextPrimary     = { R = 0.990, G = 0.985, B = 1.000, A = 1.00 },
-    TextSecondary   = { R = 0.820, G = 0.760, B = 0.920, A = 1.00 },
-    TextMuted       = { R = 0.580, G = 0.510, B = 0.720, A = 1.00 },
+    TextSecondary   = { R = 0.840, G = 0.800, B = 0.920, A = 1.00 },
+    TextMuted       = { R = 0.560, G = 0.500, B = 0.680, A = 1.00 },
     TextDark        = { R = 0.055, G = 0.020, B = 0.100, A = 1.00 },
 }
 
@@ -137,7 +141,7 @@ function UITheme.StyleRoundedCard(borderWidget, fillColor, radius, outlineColor,
     UITheme.SetFill(borderWidget, fillColor or UITheme.Colors.SurfaceCard)
 
     pcall(function()
-        local r = radius or 6.0
+        local r = math.min(radius or UITheme.CornerRadius, UITheme.CornerRadius)
         local bg = borderWidget.Background
         if bg then
             bg.DrawAs = 4 -- RoundedBox
@@ -211,8 +215,8 @@ function UITheme.StyleText(txtWidget, size, fontPath, color, autoWrap, justify)
         txtWidget:SetFont(txtWidget.Font)
     end)
     pcall(function()
-        txtWidget:SetShadowOffset({ X = 1.5, Y = 1.5 })
-        txtWidget:SetShadowColorAndOpacity({ R = 0.02, G = 0.0, B = 0.05, A = 0.85 })
+        txtWidget:SetShadowOffset({ X = 1.0, Y = 1.0 })
+        txtWidget:SetShadowColorAndOpacity({ R = 0.0, G = 0.0, B = 0.0, A = 0.80 })
     end)
     if autoWrap then
         pcall(function() txtWidget:SetAutoWrapText(true) end)
@@ -649,7 +653,14 @@ function UITheme.MakeCleanButtonCard(wt, cls, fillColor, radius, outlineColor, o
     local card = StaticConstructObject(cls.Border, wt)
     UITheme.StyleRoundedCard(card, fillColor, radius or 3.0, outlineColor, outlineWidth)
     card:SetPadding({ Left = padL or 10, Top = padT or 6, Right = padR or 10, Bottom = padB or 6 })
-    btn:AddChild(card)
+    local slot = btn:AddChild(card)
+    -- UButton centres its child with 4/2 padding by default, which made list rows content-sized
+    -- and ragged. Fill the button so rows, tabs and slots line up.
+    pcall(function()
+        slot:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
+        slot:SetHorizontalAlignment(0)
+        slot:SetVerticalAlignment(0)
+    end)
     return btn, card
 end
 

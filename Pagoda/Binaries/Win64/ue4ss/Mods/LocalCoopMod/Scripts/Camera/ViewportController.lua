@@ -177,7 +177,7 @@ function ViewportController.SuppressP2DiveBarCredits()
         if not SessionManager.IsP2Active() then return end
 
         -- Real verified Dive Bar currency widget from Pagoda-Windows.utoc
-        local credits = FindAllOf("WBP_CreditsDisplay_C")
+        local credits = UObjectUtils.FindAllOf("WBP_CreditsDisplay_C")
         if credits then
             for _, w in pairs(credits) do
                 if UObjectUtils.IsLive(w) then
@@ -190,7 +190,7 @@ function ViewportController.SuppressP2DiveBarCredits()
             end
         end
 
-        local layouts = FindAllOf("PagodaUILayoutWidget")
+        local layouts = UObjectUtils.FindAllOf("PagodaUILayoutWidget")
         if layouts then
             for _, layout in pairs(layouts) do
                 if UObjectUtils.IsLive(layout) then
@@ -331,7 +331,7 @@ function ViewportController.LocalizeAllLayouts()
             ViewportController.SuppressP2LayoutsForPause(false)
         end
         ViewportController.SyncUIScaleRule()
-        local layouts = FindAllOf("PagodaUILayoutWidget")
+        local layouts = UObjectUtils.FindAllOf("PagodaUILayoutWidget")
         if layouts then
             for _, layout in pairs(layouts) do
                 if UObjectUtils.IsLive(layout) then
@@ -533,7 +533,7 @@ end
 local function SuppressP2LayoutsForPause(hide)
     pcall(function()
         if hide then
-            local layouts = FindAllOf("PagodaUILayoutWidget")
+            local layouts = UObjectUtils.FindAllOf("PagodaUILayoutWidget")
             if not layouts then return end
             for _, lay in pairs(layouts) do
                 if UObjectUtils.IsLive(lay) then
@@ -871,7 +871,7 @@ end
 function ViewportController.IsAnyCutsceneActive()
     local active = false
     pcall(function()
-        local videos = FindAllOf("WBP_CutsceneVideoContainer_C")
+        local videos = UObjectUtils.FindAllOf("WBP_CutsceneVideoContainer_C")
         if videos then
             for _, v in pairs(videos) do
                 if UObjectUtils.IsLive(v) then
@@ -882,7 +882,7 @@ function ViewportController.IsAnyCutsceneActive()
             end
         end
 
-        local seqActors = FindAllOf("LevelSequenceActor")
+        local seqActors = UObjectUtils.FindAllOf("LevelSequenceActor")
         if seqActors then
             for _, sa in pairs(seqActors) do
                 if UObjectUtils.IsLive(sa) then

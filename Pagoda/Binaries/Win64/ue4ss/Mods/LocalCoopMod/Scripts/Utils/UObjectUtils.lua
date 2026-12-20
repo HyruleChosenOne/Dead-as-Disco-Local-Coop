@@ -1,10 +1,12 @@
--- UObject liveness checks, reflection helpers, asset loading, and UE 5.7 property bridges.
+-- UObject liveness checks, reflection helpers, asset loading, and UE 5.8 property bridges.
 
 local UEHelpers = require("UEHelpers")
 local Logger = require("Utils.Logger")
+local Perf = require("Utils.Perf")
 
 local UObjectUtils = {}
 
+local FindAllCache = {}
 local CachedGameplayStatics = nil
 local CachedGameMapsSettings = nil
 local CachedAbilitySystemLib = nil
@@ -348,6 +350,24 @@ local function GetAssetRegistryHelpers()
     return UObjectUtils.IsValid(CachedAssetRegistryHelpers) and CachedAssetRegistryHelpers or nil
 end
 
+-- FindAllOf walks the whole GUObjectArray (several ms on this game), so polling code shares one
+-- short-lived result per class. Callers must still IsLive-check each entry. maxAgeSec = 0 forces
+-- a fresh scan (use it in one-off, event-driven paths).
+function UObjectUtils.FindAllOf(className, maxAgeSec)
+    local now = os.clock()
+    local ttl = tonumber(maxAgeSec) or 0.75
+    local entry = FindAllCache[className]
+    if entry and ttl > 0 and (now - entry.At) < ttl then
+        return entry.List
+    end
+    local list = nil
+    pcall(function() list = FindAllOf(className) end)
+    local done = os.clock()
+    Perf.Add("FindAllOf", done - now)
+    FindAllCache[className] = { At = done, List = list }
+    return list
+end
+
 function UObjectUtils.InvalidateWorldCache()
     CachedWorld = nil
     CachedWorldAt = -1.0
@@ -360,6 +380,7 @@ function UObjectUtils.InvalidateWorldCache()
     -- Clear destroyed/name caches on level change so recycled UObject addresses aren't falsely flagged.
     DestroyedObjectKeys = {}
     VerifiedNameKeys = {}
+    FindAllCache = {}
 end
 
 function UObjectUtils.GetWorld()

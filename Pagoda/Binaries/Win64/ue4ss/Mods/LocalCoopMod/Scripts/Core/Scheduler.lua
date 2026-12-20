@@ -2,6 +2,7 @@
 -- Generation-bound delays and defers are discarded on world transitions or P2 despawn.
 
 local Logger = require("Utils.Logger")
+local Perf = require("Utils.Perf")
 
 local Scheduler = {}
 
@@ -144,7 +145,7 @@ local function ProcessTick()
         for i = 1, #frameList do
             local cb = frameList[i]
             if cb then
-                local ok, err = pcall(cb.Fn, dt, now)
+                local ok, err = Perf.Run("Frame:" .. cb.Tag, cb.Fn, dt, now)
                 if not ok then
                     Logger.Warn("Frame:" .. cb.Tag, "%s", tostring(err))
                 end
@@ -162,7 +163,7 @@ local function ProcessTick()
         ImmediateQueue = {}
         for i = 1, #imm do
             local item = imm[i]
-            local ok, err = pcall(item.Fn)
+            local ok, err = Perf.Run("Task:" .. item.Tag, item.Fn)
             if not ok then
                 Logger.Warn("GameThread:" .. item.Tag, "%s", tostring(err))
             end
@@ -176,7 +177,7 @@ local function ProcessTick()
         for i = 1, #batch do
             local item = batch[i]
             if item.Generation == nil or item.Generation == CurrentGeneration then
-                local ok, err = pcall(item.Fn)
+                local ok, err = Perf.Run("Defer:" .. item.Tag, item.Fn)
                 if not ok then
                     Logger.Warn("Defer:" .. item.Tag, "%s", tostring(err))
                 end
@@ -202,7 +203,7 @@ local function ProcessTick()
         for i = 1, #due do
             local task = due[i]
             if task.Generation == nil or task.Generation == CurrentGeneration then
-                local ok, err = pcall(task.Fn)
+                local ok, err = Perf.Run("Delay:" .. task.Tag, task.Fn)
                 if not ok then
                     Logger.Warn("Delay:" .. task.Tag, "%s", tostring(err))
                 end
@@ -215,7 +216,7 @@ local function ProcessTick()
         local loop = intervalList[i]
         if now >= loop.NextRun then
             loop.NextRun = now + loop.IntervalSec
-            local ok, err = pcall(loop.Fn, now)
+            local ok, err = Perf.Run("Loop:" .. loop.Tag, loop.Fn, now)
             if not ok then
                 Logger.Warn("Loop:" .. loop.Tag, "%s", tostring(err))
             end

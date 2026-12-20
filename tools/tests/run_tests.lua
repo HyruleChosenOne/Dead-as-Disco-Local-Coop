@@ -62,16 +62,22 @@ test("HookRegistry: native pre+post, Blueprint chained, callbacks return nil", f
     local U = require("Utils.UObjectUtils")
     local realIsValid, realSFO = U.IsValid, StaticFindObject
     U.IsValid = function(o) return o ~= nil end
-    StaticFindObject = function() return {} end
+    StaticFindObject = function(path)
+        -- FUNC_Native (0x400) set only on the native function; the /Script/ event is BP-implemented.
+        local flags = path:find(":Event", 1, true) and 0x08000800 or 0x04000400
+        return { GetFunctionFlags = function() return flags end }
+    end
     local HR = require("Core.HookRegistry")
     local log = {}
     HR.RegisterNative("/Script/T.T:Native", function() log[#log + 1] = "pre" end, function() log[#log + 1] = "post" end)
     HR.RegisterScript("/Game/T.T_C:Bp", function() log[#log + 1] = "bpre" end, function() log[#log + 1] = "bpost" end)
-    local n, b = registered["/Script/T.T:Native"], registered["/Game/T.T_C:Bp"]
+    HR.RegisterNative("/Script/T.T:Event", function() log[#log + 1] = "epre" end, function() log[#log + 1] = "epost" end)
+    local n, b, e = registered["/Script/T.T:Native"], registered["/Game/T.T_C:Bp"], registered["/Script/T.T:Event"]
     assert(n and n[1] and n[2], "native hook must receive a real post callback")
     assert(b and b[1] and not b[2], "blueprint hook must use a single callback")
-    assert(n[1]() == nil and n[2]() == nil and b[1]() == nil, "callbacks must not override return values")
-    assert(table.concat(log, ",") == "pre,post,bpre,bpost", table.concat(log, ","))
+    assert(e and e[1] and not e[2], "BP-implemented /Script/ event must be chained like a script hook")
+    assert(n[1]() == nil and n[2]() == nil and b[1]() == nil and e[1]() == nil, "callbacks must not override return values")
+    assert(table.concat(log, ",") == "pre,post,bpre,bpost,epre,epost", table.concat(log, ","))
     U.IsValid, StaticFindObject = realIsValid, realSFO
 end)
 
@@ -85,6 +91,30 @@ test("CatalogService fuzzy cosmetic lookup", function()
     assert(C.FuzzyLookup(m, "Rocker") == "R")
     assert(C.FuzzyLookup(m, "zz") == nil)
     U.IsValid = realIsValid
+end)
+
+test("FindAllOf results are shared within their TTL and refreshed on demand", function()
+    local U = require("Utils.UObjectUtils")
+    local scans, realFAO = 0, FindAllOf
+    FindAllOf = function() scans = scans + 1; return { scans } end
+    U.InvalidateWorldCache()
+    local a = U.FindAllOf("X")
+    local b = U.FindAllOf("X")
+    assert(scans == 1 and a == b, "second call within TTL must reuse the scan")
+    U.FindAllOf("X", 0)
+    assert(scans == 2, "maxAge 0 must force a fresh scan")
+    U.FindAllOf("Y")
+    assert(scans == 3, "classes are cached separately")
+    FindAllOf = realFAO
+end)
+
+test("Perf books task time and summarises the heaviest entries", function()
+    local Perf = require("Utils.Perf")
+    local ok = Perf.Run("Test:Ok", function() local x = 0; for i = 1, 1e5 do x = x + i end end)
+    local bad = Perf.Run("Test:Err", function() error("boom") end)
+    assert(ok == true and bad == false)
+    Perf.Report(os.clock() + 31.0)
+    assert(Perf.GetSummary():find("Test:Ok", 1, true), Perf.GetSummary())
 end)
 
 print(string.format("\n%d passed, %d failed", passed, failed))
