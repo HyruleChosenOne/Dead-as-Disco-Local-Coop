@@ -6,7 +6,7 @@
 
 <p align="center">
   2-player local co-op for <strong>Dead as Disco</strong>, built on RE-UE4SS.<br/>
-  Version <strong>1.1.1</strong> · Game on Unreal Engine 5.8 (Winter Lights Update) · RE-UE4SS v4.0.0+
+  Version <strong>1.1.0</strong> · Game on Unreal Engine 5.8 (Winter Lights Update) · RE-UE4SS v4.0.0+
 </p>
 
 ---
@@ -37,8 +37,8 @@
 ## Installation
 
 1. Download a zip from **[Releases](../../releases)**:
-   - `Dead_as_Disco_Local_Coop_v1.1.1_With_UE4SS_Prerequisites.zip` includes RE-UE4SS v4.0.0. Use this if you don't have UE4SS yet.
-   - `Dead_as_Disco_Local_Coop_v1.1.1.zip` is the mod only, for an existing RE-UE4SS v4.0.0+ install.
+   - `Dead_as_Disco_Local_Coop_v1.1.0_With_UE4SS_Prerequisites.zip` includes RE-UE4SS v4.0.0. Use this if you don't have UE4SS yet.
+   - `Dead_as_Disco_Local_Coop_v1.1.0.zip` is the mod only, for an existing RE-UE4SS v4.0.0+ install.
 2. Extract it into your Dead as Disco folder, the one that contains `Pagoda`.
 3. Check that `Pagoda\Binaries\Win64\ue4ss\Mods\mods.txt` has the line `LocalCoopMod : 1`, and that `Pagoda\Binaries\Win64\ue4ss\UE4SS_Signatures\ProcessLocalScriptFunction.lua` exists (both zips include it).
 4. Start the game, go to the Dive Bar, and hold `L3 + R3` (or press `F6`).

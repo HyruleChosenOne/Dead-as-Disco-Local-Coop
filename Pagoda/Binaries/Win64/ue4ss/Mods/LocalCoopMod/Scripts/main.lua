@@ -1,6 +1,6 @@
--- Dead as Disco - Local Co-op Mod (v1.1.1) entry point.
+-- Dead as Disco - Local Co-op Mod (v1.1.0) entry point.
 
-print("[Dead as Disco - Local Co-op Mod] Booting v1.1.1...\n")
+print("[Dead as Disco - Local Co-op Mod] Booting v1.1.0...\n")
 
 local Config               = require("config")
 local Logger               = require("Utils.Logger")
@@ -1176,7 +1176,7 @@ if type(ModRef) == "userdata" or type(ModRef) == "table" then
 end
 
 _G.__LocalCoopMod = {
-    Version = "1.1.1",
+    Version = "1.1.0",
     Config = Config,
     Logger = Logger,
     UObjectUtils = UObjectUtils,
@@ -1200,7 +1200,7 @@ _G.__LocalCoopMod = {
     P2Menu = P2Menu,
 }
 
-print("[Dead as Disco - Local Co-op Mod] v1.1.1 loaded (RE-UE4SS v4 / UE 5.8).\n")
+print("[Dead as Disco - Local Co-op Mod] v1.1.0 loaded (RE-UE4SS v4 / UE 5.8).\n")
 print("  [Hold L3+R3 or F6] : Connect Player 2\n")
 print("  [P2 Select or F2]  : Player 2 Menu (Full in Dive Bar | Paused Limited Menu in Play)\n")
 print("  [F9]               : Cycle Screen / Camera Mode\n")

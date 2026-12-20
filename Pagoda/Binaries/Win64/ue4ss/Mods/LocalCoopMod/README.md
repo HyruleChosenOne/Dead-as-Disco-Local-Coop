@@ -1,4 +1,4 @@
-# Dead as Disco - Local Co-op (v1.1.1)
+# Dead as Disco - Local Co-op (v1.1.0)
 
 2-player local co-op for Dead as Disco. Requires **RE-UE4SS v4.0.0+** (the game runs on Unreal Engine 5.8).
 

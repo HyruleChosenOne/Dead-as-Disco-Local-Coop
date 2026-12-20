@@ -1,4 +1,4 @@
--- Dead as Disco - Local Co-op Mod (v1.1.1) configuration
+-- Dead as Disco - Local Co-op Mod (v1.1.0) configuration
 
 local Config = {
     Logging = {
