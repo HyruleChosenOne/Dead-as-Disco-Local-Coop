@@ -62,6 +62,20 @@ function UObjectUtils.IsValid(obj)
     return ok and valid == true
 end
 
+-- UE4SS exposes reflected UFunctions as callable UFunction userdata, not Lua functions,
+-- so `type(obj.Fn) == "function"` is always false. Use this to probe for a member function.
+local function HasFunction(obj, name)
+    if obj == nil or type(name) ~= "string" then return false end
+    local okGet, member = pcall(function() return obj[name] end)
+    if not okGet or member == nil then return false end
+    local t = type(member)
+    if t == "function" then return true end
+    if t ~= "userdata" then return false end
+    local okValid, valid = pcall(function() return member:IsValid() end)
+    return okValid and valid == true
+end
+UObjectUtils.HasFunction = HasFunction
+
 function UObjectUtils.GetKey(obj)
     if not UObjectUtils.IsValid(obj) then return nil end
     local okA, addr = pcall(function() return obj:GetAddress() end)
@@ -142,16 +156,7 @@ function UObjectUtils.IsLive(obj)
         return false
     end
 
-    local okActFn, destroyingFn = pcall(function()
-        if type(obj.IsActorBeingDestroyed) == "function" then
-            return obj:IsActorBeingDestroyed()
-        end
-        return false
-    end)
-    if okActFn and destroyingFn == true then
-        VerifiedNameKeys[key] = nil
-        return false
-    end
+    -- bActorIsBeingDestroyed mirrors AActor::IsActorBeingDestroyed() without a UFunction call per check.
 
     if VerifiedNameKeys[key] ~= nil then
         return true
@@ -564,7 +569,7 @@ function UObjectUtils.LoadClass(packagePath, className, silentIfMissing)
 end
 
 -- UE 5.7 FObjectPtrProperty bridges:
--- UE4SS 3.0.1 Beta does not expose FObjectPtrProperty size on UE 5.7, so we alias
+-- UE4SS 3.0.1 did not expose FObjectPtrProperty size on UE 5.7, so we alias
 -- APagodaPlayerState::PlaythroughData (PlayerOnlyAttributeSet + 0x8 / 0x3D0) and
 -- UPagodaLocalPlayer::PlaythroughData (PlayHistorySaveGame + 0x8 / 0x2C8).
 -- Never point these offsets over a TWeakObjectPtr field.
@@ -644,47 +649,79 @@ function UObjectUtils.EnsurePlaythroughDataBridges()
     return RegisteredCustomProps["Mod_PlaythroughData"] == true
 end
 
-local UPGRADE_DEF_WORD_OFFSETS = {
-    [0]  = 0x3C,  -- UpgradeIdTag (8 bytes)
-    [1]  = 0x44,  -- PlayerUpgradeProgressionTag (8 bytes)
-    [2]  = 0x4C,  -- UpgradeType + flags (8 bytes)
-    [3]  = 0x160, -- UpgradeGrants.GrantedGameplayEffects Data
-    [4]  = 0x168, -- UpgradeGrants.GrantedGameplayEffects Num/Max
-    [5]  = 0x170, -- UpgradeGrants.GAComponentPackages Data
-    [6]  = 0x178, -- UpgradeGrants.GAComponentPackages Num/Max
-    [7]  = 0x180, -- UpgradeGrants.InputActionHandlerClasses Data
-    [8]  = 0x188, -- UpgradeGrants.InputActionHandlerClasses Num/Max
-    [9]  = 0x190, -- AdditionalKeywordTags word 0
-    [10] = 0x198, -- AdditionalKeywordTags word 1
-    [11] = 0x1A0, -- AdditionalKeywordTags word 2
-    [12] = 0x1A8, -- AdditionalKeywordTags word 3
+-- Raw 8-byte words of UPagodaPlayerUpgradeDefinition copied by the donor bridge.
+-- Each word is anchored on a reflected property (relative offset), so a game update that shifts
+-- the class layout keeps working. The absolute offsets are only a per-word last-resort fallback.
+local UPGRADE_DEF_WORDS = {
+    [0]  = { Anchor = "UpgradeIdTag",                Rel = 0x00, Abs = 0x3C  },
+    [1]  = { Anchor = "PlayerUpgradeProgressionTag", Rel = 0x00, Abs = 0x44  },
+    [2]  = { Anchor = "UpgradeType",                 Rel = 0x00, Abs = 0x4C  },
+    [3]  = { Anchor = "UpgradeGrants",               Rel = 0x00, Abs = 0x160 },
+    [4]  = { Anchor = "UpgradeGrants",               Rel = 0x08, Abs = 0x168 },
+    [5]  = { Anchor = "UpgradeGrants",               Rel = 0x10, Abs = 0x170 },
+    [6]  = { Anchor = "UpgradeGrants",               Rel = 0x18, Abs = 0x178 },
+    [7]  = { Anchor = "UpgradeGrants",               Rel = 0x20, Abs = 0x180 },
+    [8]  = { Anchor = "UpgradeGrants",               Rel = 0x28, Abs = 0x188 },
+    [9]  = { Anchor = "AdditionalKeywordTags",       Rel = 0x00, Abs = 0x190 },
+    [10] = { Anchor = "AdditionalKeywordTags",       Rel = 0x08, Abs = 0x198 },
+    [11] = { Anchor = "AdditionalKeywordTags",       Rel = 0x10, Abs = 0x1A0 },
+    [12] = { Anchor = "AdditionalKeywordTags",       Rel = 0x18, Abs = 0x1A8 },
 }
 
+local UpgradeBridgeMode = nil -- nil = not tried | "Relative" | "Mixed" | "Unavailable"
+
 function UObjectUtils.EnsureUpgradeDefinitionBridges()
+    if UpgradeBridgeMode ~= nil then return UpgradeBridgeMode ~= "Unavailable" end
     if type(RegisterCustomProperty) ~= "function" or type(PropertyTypes) ~= "table" or not PropertyTypes.Int64Property then
+        UpgradeBridgeMode = "Unavailable"
         return false
     end
-    if RegisteredCustomProps["Mod_UpgDefWords"] then
-        return true
-    end
-    local allOk = true
+
+    local relCount, absCount = 0, 0
     for idx = 0, 12 do
-        local propName = "Mod_UpgWord_" .. tostring(idx)
-        local off = UPGRADE_DEF_WORD_OFFSETS[idx]
-        local ok = pcall(function()
+        local w = UPGRADE_DEF_WORDS[idx]
+        local name = "Mod_UpgWord_" .. tostring(idx)
+        local okRel = pcall(function()
             RegisterCustomProperty({
-                Name = propName,
+                Name = name,
                 Type = PropertyTypes.Int64Property,
                 BelongsToClass = "/Script/Pagoda.PagodaPlayerUpgradeDefinition",
-                OffsetInternal = off,
+                OffsetInternal = { Property = w.Anchor, RelativeOffset = w.Rel },
             })
         end)
-        if not ok then allOk = false end
+        if okRel then
+            relCount = relCount + 1
+        else
+            local okAbs = pcall(function()
+                RegisterCustomProperty({
+                    Name = name,
+                    Type = PropertyTypes.Int64Property,
+                    BelongsToClass = "/Script/Pagoda.PagodaPlayerUpgradeDefinition",
+                    OffsetInternal = w.Abs,
+                })
+            end)
+            if okAbs then
+                absCount = absCount + 1
+            else
+                UpgradeBridgeMode = "Unavailable"
+                Logger.Warn("UObjectUtils", "Upgrade donor bridge unavailable (word %d could not be registered).", idx)
+                return false
+            end
+        end
     end
-    if allOk then
-        RegisteredCustomProps["Mod_UpgDefWords"] = true
+
+    UpgradeBridgeMode = (absCount == 0) and "Relative" or "Mixed"
+    RegisteredCustomProps["Mod_UpgDefWords"] = true
+    if absCount > 0 then
+        Logger.Warn("UObjectUtils", "Upgrade donor bridge: %d word(s) on absolute offsets; verify after game updates.", absCount)
+    else
+        Logger.Debug("UObjectUtils", "Upgrade donor bridge anchored on reflected properties (%d words).", relCount)
     end
-    return allOk
+    return true
+end
+
+function UObjectUtils.GetUpgradeBridgeMode()
+    return UpgradeBridgeMode or "NotInitialized"
 end
 
 return UObjectUtils

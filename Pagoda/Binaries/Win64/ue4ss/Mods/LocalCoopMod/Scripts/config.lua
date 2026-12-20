@@ -1,4 +1,4 @@
--- Dead as Disco - Local Co-op Mod (v1.0 Experimental) configuration
+-- Dead as Disco - Local Co-op Mod (v1.1.0) configuration
 
 local Config = {
     Logging = {
@@ -142,6 +142,9 @@ local Config = {
             { Name = "Midnight Black",      BodyType = "Default", Jacket = "Black",               Glasses = "Black",               Hair = "Black",                 Drumsticks = "Black" },
             { Name = "Pumpkin King",        BodyType = "Default", Jacket = "Rocker",              Glasses = "Rocker",              Hair = "Halloween_PumpkinHead", Drumsticks = "Rocker_Fire" },
             { Name = "Vice Vacation",       BodyType = "Default", Jacket = "Beach_SummerHat",     Glasses = "Summer_HatStyle",     Hair = "Summer_Hat",            Drumsticks = "Beach_2" },
+            -- Winter Lights Update (Dec 2026). Tokens resolve by partial match; missing pieces fall back to Default.
+            { Name = "Downhill Disco",      BodyType = "Default", Jacket = "Downhill",            Glasses = "Downhill",            Hair = "Downhill",              Drumsticks = "ColdAsVice" },
+            { Name = "Black Tie Groove",    BodyType = "Default", Jacket = "Tuxedo",              Glasses = "Default",             Hair = "Default",               Drumsticks = "ColdAsVice" },
         },
 
         LoadoutPresets = {

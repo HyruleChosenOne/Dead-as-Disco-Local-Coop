@@ -158,7 +158,7 @@ local function RedirectSingleEnemyComponent(comp, targetPawn, downedPawn)
                     if comp.bAttackWarmUp == true then
                         comp.bAttackWarmUp = false
                     end
-                    if type(comp.NotifyAttackEnded) == "function" then
+                    if UObjectUtils.HasFunction(comp, "NotifyAttackEnded") then
                         comp:NotifyAttackEnded(true)
                     end
                 end)
@@ -174,7 +174,7 @@ local function RedirectSingleEnemyComponent(comp, targetPawn, downedPawn)
                 if UObjectUtils.IsValid(downedPawn.DangerIndicatorComponent) then
                     downedPawn.DangerIndicatorComponent:RemoveAsAttackSource(enemyOwner)
                 end
-                if type(comp.SetSignalAttackTarget) == "function" then
+                if UObjectUtils.HasFunction(comp, "SetSignalAttackTarget") then
                     pcall(function()
                         local sig = comp.SignalAttackTarget
                         if UObjectUtils.IsLive(sig) and UObjectUtils.Same(sig, downedPawn) then
@@ -263,12 +263,12 @@ local function IsEnemyMidAttack(comp)
             busy = true
             return
         end
-        if type(comp.IsInAttackWarmup) == "function" and comp:IsInAttackWarmup() == true then
+        if UObjectUtils.HasFunction(comp, "IsInAttackWarmup") and comp:IsInAttackWarmup() == true then
             busy = true
             return
         end
         -- Note: IsWaitingGorAttackEnd matches the actual UFunction name in Pagoda.
-        if type(comp.IsWaitingGorAttackEnd) == "function" and comp:IsWaitingGorAttackEnd() == true then
+        if UObjectUtils.HasFunction(comp, "IsWaitingGorAttackEnd") and comp:IsWaitingGorAttackEnd() == true then
             busy = true
             return
         end

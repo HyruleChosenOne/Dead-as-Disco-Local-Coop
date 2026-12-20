@@ -1,6 +1,6 @@
--- Dead as Disco - Local Co-op Mod (v1.0 Experimental) entry point.
+-- Dead as Disco - Local Co-op Mod (v1.1.0) entry point.
 
-print("[Dead as Disco - Local Co-op Mod] Booting v1.0 (Experimental)...\n")
+print("[Dead as Disco - Local Co-op Mod] Booting v1.1.0...\n")
 
 local Config               = require("config")
 local Logger               = require("Utils.Logger")
@@ -1138,10 +1138,42 @@ end
 -- Minimal Keybindings Only: Connect P2, Open P2 Menu, Screen/Camera Mode
 RegisterKeyBind(Key.F6, SessionManager.SpawnOrRegroupP2)
 RegisterKeyBind(Key.F2, function() ToggleMenuTab(nil) end)
-RegisterKeyBind(Key.F9, function() ViewportController.CycleScreenMode(false) end)
+RegisterKeyBind(Key.F9, function()
+    -- Key binds fire on UE4SS's input thread; all UObject work must run on the game thread.
+    Scheduler.RunOnGameThread("CycleScreenMode", function()
+        SessionManager.RefreshControllers()
+        ViewportController.CycleScreenMode(false)
+    end)
+end)
+
+-- Hot reload / unload (UE4SS v4 ModRef.OnUnload): persist P2's profile and, when running on the
+-- game thread, tear down mod-owned widgets, GEs and input locks so a reload starts clean.
+if type(ModRef) == "userdata" or type(ModRef) == "table" then
+    pcall(function()
+        ModRef.OnUnload = function()
+            pcall(SaveP2Profile)
+            local onGameThread = (type(IsInGameThread) == "function") and IsInGameThread() == true
+            if not onGameThread then return end
+            for _, step in ipairs({
+                function() if P2Menu.IsOpen() then P2Menu.Close(true) end end,
+                ReviveSystem.Reset,
+                EnemyAIDirector.Reset,
+                ReviveOverlay.Destroy,
+                PlayerMarkers.Destroy,
+                VanillaHUD.Destroy,
+                JoinPrompt.Destroy,
+                Notifications.Destroy,
+                function() ViewportController.ReleaseSharedMidpointCamera(0.0) end,
+                InputRouting.RestoreInputForAllPlayers,
+            }) do
+                pcall(step)
+            end
+        end
+    end)
+end
 
 _G.__LocalCoopMod = {
-    Version = "1.0-experimental",
+    Version = "1.1.0",
     Config = Config,
     Logger = Logger,
     UObjectUtils = UObjectUtils,
@@ -1165,7 +1197,7 @@ _G.__LocalCoopMod = {
     P2Menu = P2Menu,
 }
 
-print("[Dead as Disco - Local Co-op Mod] v1.0 (Experimental) Loaded Successfully!\n")
+print("[Dead as Disco - Local Co-op Mod] v1.1.0 loaded (RE-UE4SS v4 / UE 5.8).\n")
 print("  [Hold L3+R3 or F6] : Connect Player 2\n")
 print("  [P2 Select or F2]  : Player 2 Menu (Full in Dive Bar | Paused Limited Menu in Play)\n")
 print("  [F9]               : Cycle Screen / Camera Mode\n")

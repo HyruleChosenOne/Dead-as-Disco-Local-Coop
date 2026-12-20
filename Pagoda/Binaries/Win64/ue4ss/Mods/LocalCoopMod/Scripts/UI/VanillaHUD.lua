@@ -4,6 +4,7 @@
 local UObjectUtils = require("Utils.UObjectUtils")
 local Logger = require("Utils.Logger")
 local SessionManager = require("Core.SessionManager")
+local Scheduler = require("Core.Scheduler")
 local PlayerStateIsolation = require("State.PlayerStateIsolation")
 local ViewportController = require("Camera.ViewportController")
 local InputRouting = require("Input.InputRouting")
@@ -111,7 +112,7 @@ end
 function VanillaHUD.DestroySplitMounted()
     if UObjectUtils.IsValid(SplitMountedHUD) then
         pcall(function()
-            if type(SplitMountedHUD.DeactivateWidget) == "function" then
+            if UObjectUtils.HasFunction(SplitMountedHUD, "DeactivateWidget") then
                 SplitMountedHUD:DeactivateWidget()
             end
         end)
@@ -423,32 +424,53 @@ local function SyncP2DangerIndicatorComponent(p1Ctrl, p2Ctrl, p2Pawn)
     end)
 end
 
+-- Blueprint hooks run AFTER the function body, so rewriting the parameter has no effect.
+-- When a prompt that belongs to P2 (or any prompt in Shared Arena mode) gets collapsed or disabled,
+-- re-issue the call with the forced value on the next tick. ForcingSinglePrompt stops the hook from
+-- reacting to its own correction.
+local ForcingSinglePrompt = false
+
+local function ShouldForceSinglePrompt(single)
+    if ViewportController.IsArenaCameraActive() then return true end
+    local force = false
+    pcall(function()
+        if SessionManager.GetPlayerIndex(single:GetOwningPlayer()) == 1 then force = true end
+    end)
+    return force
+end
+
+local function ReadBoolParam(param)
+    if param == nil then return nil end
+    local ok, v = pcall(function() return param:get() end)
+    if ok and type(v) == "boolean" then return v end
+    return nil
+end
+
+local function QueueSinglePromptFix(single, tag, fixFn)
+    local key = UObjectUtils.GetKey(single)
+    if not key then return end
+    Scheduler.Defer(tag .. ":" .. key, function()
+        if not UObjectUtils.IsLive(single) then return end
+        ForcingSinglePrompt = true
+        pcall(fixFn)
+        ForcingSinglePrompt = false
+    end, true)
+end
+
 function VanillaHUD.OnAttackSingleSetFarAway(single, bFarAwayParam)
+    if ForcingSinglePrompt then return end
     if not (SessionManager.IsP2Active() and UObjectUtils.IsLive(single)) then return end
-    local shouldForce = ViewportController.IsArenaCameraActive()
-    if not shouldForce then
-        pcall(function()
-            local own = single:GetOwningPlayer()
-            if SessionManager.GetPlayerIndex(own) == 1 then shouldForce = true end
-        end)
-    end
-    if shouldForce and bFarAwayParam then
-        pcall(function() bFarAwayParam:set(false) end)
-    end
+    if ReadBoolParam(bFarAwayParam) ~= true then return end
+    if not ShouldForceSinglePrompt(single) then return end
+    QueueSinglePromptFix(single, "HUD.ForceNear", function() single:SetDisplayFarAwayIndicator(false) end)
 end
 
 function VanillaHUD.OnAttackSingleSetInteraction(single, bEnabledParam)
+    if ForcingSinglePrompt then return end
     if not (SessionManager.IsP2Active() and UObjectUtils.IsLive(single)) then return end
-    local shouldForce = ViewportController.IsArenaCameraActive()
-    if not shouldForce then
-        pcall(function()
-            local own = single:GetOwningPlayer()
-            if SessionManager.GetPlayerIndex(own) == 1 then shouldForce = true end
-        end)
-    end
-    if shouldForce and bEnabledParam then
-        pcall(function() bEnabledParam:set(true) end)
-    end
+    if ReadBoolParam(bEnabledParam) ~= false then return end
+    if not ShouldForceSinglePrompt(single) then return end
+    QueueSinglePromptFix(single, "HUD.ForceInteract", function() single:SetInteractionEnabled(true) end)
 end
 
 function VanillaHUD.OnAttackIndicatorPreUpdate(w)
@@ -492,8 +514,10 @@ function VanillaHUD.OnAttackIndicatorPostUpdate(w, fromTick)
         -- Keep counter prompts interactive and prevent distance culling from collapsing them to dots.
         local function enableSinglePrompt(single)
             if not UObjectUtils.IsLive(single) then return end
+            ForcingSinglePrompt = true
             pcall(function() single:SetInteractionEnabled(true) end)
             pcall(function() single:SetDisplayFarAwayIndicator(false) end)
+            ForcingSinglePrompt = false
         end
 
         local cached = nil

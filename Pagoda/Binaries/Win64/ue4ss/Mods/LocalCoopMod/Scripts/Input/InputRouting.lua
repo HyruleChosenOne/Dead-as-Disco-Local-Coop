@@ -432,6 +432,19 @@ local function GetOrderedLayouts()
     return ordered, p1Count
 end
 
+-- HUD/overlay widgets can sit on CommonUI stacks permanently; they must never count as an open menu,
+-- otherwise P2 stays input-locked and gamepad routing flips to P1 for the whole stage.
+local NON_MENU_STACK_PATTERNS = { "HUD", "Hud", "UI_Layout_", "Prompt", "Indicator", "Toast", "Subtitle" }
+local function IsMenuStackWidget(w)
+    local wName = ""
+    pcall(function() wName = w:GetClass():GetFName():ToString() end)
+    if wName == "" then return true end
+    for _, pat in ipairs(NON_MENU_STACK_PATTERNS) do
+        if wName:find(pat, 1, true) then return false end
+    end
+    return true
+end
+
 local function FindTopActiveStackWidget()
     local layouts, p1Count = GetOrderedLayouts()
     local fallbackW = nil
@@ -444,7 +457,7 @@ local function FindTopActiveStackWidget()
                     if UObjectUtils.IsValid(st) then
                         local activeW = nil
                         pcall(function() activeW = st:GetActiveWidget() end)
-                        if UObjectUtils.IsLive(activeW) and InputRouting.IsWidgetVisiblyActive(activeW) then
+                        if UObjectUtils.IsLive(activeW) and InputRouting.IsWidgetVisiblyActive(activeW) and IsMenuStackWidget(activeW) then
                             if i <= p1Count then
                                 fallbackW = activeW
                                 return
@@ -472,7 +485,7 @@ function InputRouting.HasAnyActiveMenuOnStack()
                     if UObjectUtils.IsValid(st) then
                         local activeW = nil
                         pcall(function() activeW = st:GetActiveWidget() end)
-                        if UObjectUtils.IsLive(activeW) and InputRouting.IsWidgetVisiblyActive(activeW) then
+                        if UObjectUtils.IsLive(activeW) and InputRouting.IsWidgetVisiblyActive(activeW) and IsMenuStackWidget(activeW) then
                             hasMenu = true
                             if not topW then topW = activeW end
                             local wName = ""
@@ -529,7 +542,7 @@ function InputRouting.IsWidgetVisiblyActive(w)
     local hasIsActivated = false
     local isAct = false
     pcall(function()
-        if type(w.IsActivated) == "function" then
+        if UObjectUtils.HasFunction(w, "IsActivated") then
             hasIsActivated = true
             isAct = (w:IsActivated() == true)
         end
@@ -539,9 +552,9 @@ function InputRouting.IsWidgetVisiblyActive(w)
     end
 
     local inVP, isVis = false, true
-    pcall(function() inVP = (type(w.IsInViewport) == "function" and w:IsInViewport() == true) end)
+    pcall(function() inVP = (UObjectUtils.HasFunction(w, "IsInViewport") and w:IsInViewport() == true) end)
     pcall(function()
-        if type(w.IsVisible) == "function" then
+        if UObjectUtils.HasFunction(w, "IsVisible") then
             isVis = (w:IsVisible() == true)
         end
     end)
@@ -608,8 +621,8 @@ local function ClassifyInteractiveWidget(w)
         isCommonBtn = true
     else
         pcall(function()
-            if type(w.HandleButtonClicked) == "function"
-                or type(w.TriggerClick) == "function"
+            if UObjectUtils.HasFunction(w, "HandleButtonClicked")
+                or UObjectUtils.HasFunction(w, "TriggerClick")
                 or w.OnButtonBaseClicked ~= nil then
                 isCommonBtn = true
             end
@@ -622,7 +635,7 @@ local function ClassifyInteractiveWidget(w)
         local interactive = true
         pcall(function() if w:GetIsEnabled() == false then interactive = false end end)
         pcall(function()
-            if type(w.IsInteractionEnabled) == "function" and w:IsInteractionEnabled() == false then
+            if UObjectUtils.HasFunction(w, "IsInteractionEnabled") and w:IsInteractionEnabled() == false then
                 interactive = false
             end
         end)
@@ -666,13 +679,13 @@ local function FindSubRotatorOrSlider(root)
             scan(wt.RootWidget, depth + 1)
         end
         pcall(function()
-            if type(node.GetContent) == "function" then
+            if UObjectUtils.HasFunction(node, "GetContent") then
                 local c = node:GetContent()
                 if UObjectUtils.IsLive(c) then scan(c, depth + 1) end
             end
         end)
         pcall(function()
-            if type(node.GetChildrenCount) == "function" and type(node.GetChildAt) == "function" then
+            if UObjectUtils.HasFunction(node, "GetChildrenCount") and UObjectUtils.HasFunction(node, "GetChildAt") then
                 local n = node:GetChildrenCount()
                 for i = 0, n - 1 do
                     scan(node:GetChildAt(i), depth + 1)
@@ -716,7 +729,7 @@ local function CollectInteractiveWidgets(rootWidget)
         -- Switchers & Activatable Stacks: descend ONLY into the active child
         local handledContainer = false
         pcall(function()
-            if type(w.GetActiveWidget) == "function" then
+            if UObjectUtils.HasFunction(w, "GetActiveWidget") then
                 handledContainer = true
                 local act = w:GetActiveWidget()
                 if UObjectUtils.IsLive(act) then
@@ -728,7 +741,7 @@ local function CollectInteractiveWidgets(rootWidget)
 
         -- ListView / TileView displayed entries
         pcall(function()
-            if type(w.GetDisplayedEntryWidgets) == "function" then
+            if UObjectUtils.HasFunction(w, "GetDisplayedEntryWidgets") then
                 local entries = w:GetDisplayedEntryWidgets()
                 if entries then
                     UObjectUtils.ForEachObj(entries, function(itemW)
@@ -741,7 +754,7 @@ local function CollectInteractiveWidgets(rootWidget)
         -- PanelWidget children
         local childCount = nil
         pcall(function()
-            if type(w.GetChildrenCount) == "function" then
+            if UObjectUtils.HasFunction(w, "GetChildrenCount") then
                 childCount = w:GetChildrenCount()
             end
         end)
@@ -759,7 +772,7 @@ local function CollectInteractiveWidgets(rootWidget)
         -- ContentWidget (Border / SizeBox / ScaleBox / ButtonBase)
         local content = nil
         pcall(function()
-            if type(w.GetContent) == "function" then
+            if UObjectUtils.HasFunction(w, "GetContent") then
                 content = w:GetContent()
             end
         end)
@@ -788,13 +801,13 @@ local function ResolveFocusTarget(rootWidget)
     if not UObjectUtils.IsLive(rootWidget) then return nil end
     local target = nil
     pcall(function()
-        if type(rootWidget.BP_GetDesiredFocusTarget) == "function" then
+        if UObjectUtils.HasFunction(rootWidget, "BP_GetDesiredFocusTarget") then
             target = rootWidget:BP_GetDesiredFocusTarget()
         end
     end)
     if not UObjectUtils.IsLive(target) then
         pcall(function()
-            if type(rootWidget.GetDesiredFocusTarget) == "function" then
+            if UObjectUtils.HasFunction(rootWidget, "GetDesiredFocusTarget") then
                 target = rootWidget:GetDesiredFocusTarget()
             end
         end)
@@ -822,7 +835,7 @@ local function FocusWidgetForAllPlayers(widget, containerWidget)
     pcall(function() widget:SetKeyboardFocus() end)
     if UObjectUtils.IsLive(containerWidget) and not UObjectUtils.Same(containerWidget, widget) then
         pcall(function()
-            if type(containerWidget.RequestRefreshFocus) == "function" then
+            if UObjectUtils.HasFunction(containerWidget, "RequestRefreshFocus") then
                 containerWidget:RequestRefreshFocus()
             end
         end)
@@ -933,7 +946,7 @@ local function ClickButtonCleanly(btnWidget)
     if not UObjectUtils.IsLive(btnWidget) then return false end
     local invoked = false
     pcall(function()
-        if type(btnWidget.HandleButtonClicked) == "function" then
+        if UObjectUtils.HasFunction(btnWidget, "HandleButtonClicked") then
             btnWidget:HandleButtonClicked()
             invoked = true
         end
@@ -941,7 +954,7 @@ local function ClickButtonCleanly(btnWidget)
     if invoked then return true end
 
     pcall(function()
-        if type(btnWidget.TriggerClick) == "function" then
+        if UObjectUtils.HasFunction(btnWidget, "TriggerClick") then
             btnWidget:TriggerClick()
             invoked = true
         end
@@ -957,7 +970,7 @@ local function ClickButtonCleanly(btnWidget)
     if invoked then return true end
 
     pcall(function()
-        if type(btnWidget.BP_OnClicked) == "function" then
+        if UObjectUtils.HasFunction(btnWidget, "BP_OnClicked") then
             btnWidget:BP_OnClicked()
             invoked = true
         end
@@ -1037,7 +1050,7 @@ local function BackOutSubMenu(topW)
 
     local handled = false
     pcall(function()
-        if type(topW.BP_OnHandleBackAction) == "function" then
+        if UObjectUtils.HasFunction(topW, "BP_OnHandleBackAction") then
             topW:BP_OnHandleBackAction()
             handled = true
         end
@@ -1133,9 +1146,9 @@ local function TickPauseGamepadBridge(now, topW, isInSubMenu)
         for i, entry in ipairs(navButtons) do
             local sel = false
             pcall(function()
-                if type(entry.Widget.GetSelected) == "function" and entry.Widget:GetSelected() then
+                if UObjectUtils.HasFunction(entry.Widget, "GetSelected") and entry.Widget:GetSelected() then
                     sel = true
-                elseif type(entry.Widget.HasUserFocus) == "function" and (entry.Widget:HasUserFocus(p1) or entry.Widget:HasUserFocus(p2)) then
+                elseif UObjectUtils.HasFunction(entry.Widget, "HasUserFocus") and (entry.Widget:HasUserFocus(p1) or entry.Widget:HasUserFocus(p2)) then
                     sel = true
                 end
             end)
@@ -1184,9 +1197,9 @@ local function TickPauseGamepadBridge(now, topW, isInSubMenu)
         local rot, slider = FindSubRotatorOrSlider(curEntry.Widget)
         if UObjectUtils.IsLive(rot) then
             pcall(function()
-                if moveLeft and type(rot.ShiftTextLeft) == "function" then
+                if moveLeft and UObjectUtils.HasFunction(rot, "ShiftTextLeft") then
                     rot:ShiftTextLeft()
-                elseif moveRight and type(rot.ShiftTextRight) == "function" then
+                elseif moveRight and UObjectUtils.HasFunction(rot, "ShiftTextRight") then
                     rot:ShiftTextRight()
                 end
             end)

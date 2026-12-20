@@ -1,6 +1,7 @@
 -- Hook registration wrapper with pre/post/deferred dispatch and unresolved hook tracking.
--- Non-void UFunctions must omit postFn or pass opts.DeferredPost = true so UE4SS does not
--- overwrite their return values with a post-hook closure.
+-- Native (/Script/) hooks get true pre and post callbacks. Blueprint hooks only fire after the
+-- function body has run (UE4SS limitation), so "pre" and "post" both run post-call for them.
+-- opts.DeferredPost = true moves the post stage to the next scheduler tick.
 
 local UObjectUtils = require("Utils.UObjectUtils")
 local Logger = require("Utils.Logger")
@@ -54,55 +55,71 @@ local function RegisterInternal(kind, funcPath, preFn, postFn, opts)
         return false
     end
 
+    local isNativePath = (funcPath:sub(1, 8) == "/Script/")
+
+    local function RunPre(...)
+        local okPre, errPre = pcall(preFn, ...)
+        if not okPre then
+            rec.Errors = rec.Errors + 1
+            Logger.Warn("HookPre:" .. funcPath, "%s", tostring(errPre))
+        end
+    end
+
+    local function RunPostNow(...)
+        local okPost, errPost = pcall(postFn, ...)
+        if not okPost then
+            rec.Errors = rec.Errors + 1
+            Logger.Warn("HookPost:" .. funcPath, "%s", tostring(errPost))
+        end
+    end
+
+    local function QueueDeferredPost(...)
+        local args = { n = 0 }
+        if captureFn then
+            local okCap, c1, c2, c3, c4 = pcall(captureFn, ...)
+            if not okCap then
+                rec.Errors = rec.Errors + 1
+                Logger.Warn("HookCapture:" .. funcPath, "%s", tostring(c1))
+                return
+            end
+            args = { c1, c2, c3, c4, n = 4 }
+        end
+        Scheduler.Defer("Post:" .. funcPath, function()
+            local okP, errP = pcall(postFn, table.unpack(args, 1, args.n))
+            if not okP then
+                rec.Errors = rec.Errors + 1
+                Logger.Warn("HookPostDef:" .. funcPath, "%s", tostring(errP))
+            end
+        end, bindGen)
+    end
+
+    -- UE4SS semantics: for /Script/ (native) UFunctions arg #2 runs before and arg #3 after the call.
+    -- For Blueprint UFunctions arg #2 runs AFTER the call and arg #3 is ignored, so both stages are
+    -- chained in one callback. Callbacks never return a value: any non-nil return would override
+    -- the UFunction's return value.
     local okReg, regErr = pcall(function()
-        RegisterHook(funcPath, function(...)
-            rec.Calls = rec.Calls + 1
-
-            if hasPre then
-                local okPre, errPre = pcall(preFn, ...)
-                if not okPre then
-                    rec.Errors = rec.Errors + 1
-                    Logger.Warn("HookPre:" .. funcPath, "%s", tostring(errPre))
-                end
+        if isNativePath then
+            local preCb = function(...)
+                rec.Calls = rec.Calls + 1
+                if hasPre then RunPre(...) end
+                if hasPost and deferredPost then QueueDeferredPost(...) end
             end
-
-            if hasPost then
-                if deferredPost then
-                    if captureFn then
-                        local okCap, c1, c2, c3, c4 = pcall(captureFn, ...)
-                        if okCap then
-                            Scheduler.Defer("Post:" .. funcPath, function()
-                                local okP, errP = pcall(postFn, c1, c2, c3, c4)
-                                if not okP then
-                                    rec.Errors = rec.Errors + 1
-                                    Logger.Warn("HookPostDef:" .. funcPath, "%s", tostring(errP))
-                                end
-                            end, bindGen)
-                        else
-                            rec.Errors = rec.Errors + 1
-                            Logger.Warn("HookCapture:" .. funcPath, "%s", tostring(c1))
-                        end
-                    else
-                        Scheduler.Defer("Post:" .. funcPath, function()
-                            local okP, errP = pcall(postFn)
-                            if not okP then
-                                rec.Errors = rec.Errors + 1
-                                Logger.Warn("HookPostDef:" .. funcPath, "%s", tostring(errP))
-                            end
-                        end, bindGen)
-                    end
-                else
-                    -- Real UE4SS post-hook callback (only safe on void UFunctions)
-                    return function(...)
-                        local okPost, errPost = pcall(postFn, ...)
-                        if not okPost then
-                            rec.Errors = rec.Errors + 1
-                            Logger.Warn("HookPost:" .. funcPath, "%s", tostring(errPost))
-                        end
-                    end
-                end
+            if hasPost and not deferredPost then
+                RegisterHook(funcPath, preCb, function(...)
+                    RunPostNow(...)
+                end)
+            else
+                RegisterHook(funcPath, preCb)
             end
-        end)
+        else
+            RegisterHook(funcPath, function(...)
+                rec.Calls = rec.Calls + 1
+                if hasPre then RunPre(...) end
+                if hasPost then
+                    if deferredPost then QueueDeferredPost(...) else RunPostNow(...) end
+                end
+            end)
+        end
     end)
 
     if okReg then

@@ -588,10 +588,32 @@ function CatalogService.Refresh(force)
     end
 end
 
+-- Exact normalized match first; otherwise the shortest catalog key that contains the requested
+-- token (so a preset can say "Downhill" and still resolve "Winter_DownhillDisco" after an update
+-- renames or suffixes a row). Deterministic: ties break alphabetically.
+local function FuzzyLookup(map, key)
+    if type(map) ~= "table" then return nil end
+    local nk = UObjectUtils.NormalizeId(key)
+    if nk == "" then return nil end
+    local exact = map[nk]
+    if UObjectUtils.IsValid(exact) then return exact end
+    if #nk < 3 then return nil end
+    local bestKey, bestDef = nil, nil
+    for k, def in pairs(map) do
+        if type(k) == "string" and k:find(nk, 1, true) and UObjectUtils.IsValid(def) then
+            if not bestKey or #k < #bestKey or (#k == #bestKey and k < bestKey) then
+                bestKey, bestDef = k, def
+            end
+        end
+    end
+    return bestDef
+end
+CatalogService.FuzzyLookup = FuzzyLookup
+
 function CatalogService.FindCosmetic(slot, key)
     local map = CatalogService.Lookup.CosmeticsBySlot
     if not (map and map[slot]) then return nil end
-    local def = map[slot][UObjectUtils.NormalizeId(key)]
+    local def = FuzzyLookup(map[slot], key)
     if UObjectUtils.IsValid(def) then return def end
     return map[slot]["default"]
 end
@@ -599,7 +621,7 @@ end
 function CatalogService.FindDance(key)
     local map = CatalogService.Lookup.Dances
     if not map then return nil end
-    local def = map[UObjectUtils.NormalizeId(key)]
+    local def = FuzzyLookup(map, key)
     return UObjectUtils.IsValid(def) and def or nil
 end
 

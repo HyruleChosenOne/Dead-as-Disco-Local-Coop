@@ -1452,8 +1452,9 @@ local function RebuildTabModel()
                 Tag = "HOOKS",
                 TagBg = UITheme.Colors.GoldSoft,
                 TagFg = UITheme.Colors.Gold,
-                Meta = string.format("Scheduler=%s Gen=%d MissingWarnings=%d",
-                    tostring(schedSt.Mode), schedSt.Generation, logSt.MissingCount),
+                Meta = string.format("Scheduler=%s Gen=%d MissingWarnings=%d UpgBridge=%s",
+                    tostring(schedSt.Mode), schedSt.Generation, logSt.MissingCount,
+                    tostring(UObjectUtils.GetUpgradeBridgeMode and UObjectUtils.GetUpgradeBridgeMode() or "?")),
                 Description = (#hookSum.MissingList > 0)
                     and ("Unresolved: " .. table.concat(hookSum.MissingList, ", "))
                     or "All registered hooks resolved cleanly.",
