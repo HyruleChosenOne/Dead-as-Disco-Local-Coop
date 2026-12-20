@@ -211,38 +211,81 @@ function Json.Decode(str)
     return res, nil
 end
 
-function Json.ReadFile(path)
-    if type(path) ~= "string" or path == "" then return nil, "invalid_path" end
+local function ReadAndDecode(path)
     local f = io.open(path, "r")
     if not f then return nil, "not_found" end
     local content = f:read("*a")
     f:close()
     if not content or content == "" then return nil, "empty" end
     local decoded, err = Json.Decode(content)
-    if not decoded then
-        Logger.Warn("Json", "Failed to decode JSON file '%s': %s", path, tostring(err))
-        return nil, err
+    if type(decoded) ~= "table" then
+        return nil, err or "not_an_object"
     end
-    return decoded, path
+    return decoded, nil
 end
 
+-- Reads a JSON object. Falls back to the ".bak" copy written by WriteFile if the main file is
+-- missing, empty or corrupt (e.g. the game was closed mid-save).
+function Json.ReadFile(path)
+    if type(path) ~= "string" or path == "" then return nil, "invalid_path" end
+    local decoded, err = ReadAndDecode(path)
+    if decoded then return decoded, path end
+    if err ~= "not_found" then
+        Logger.Warn("Json", "Failed to read '%s' (%s); trying backup.", path, tostring(err))
+    end
+    local backup, bakErr = ReadAndDecode(path .. ".bak")
+    if backup then
+        Logger.Warn("Json", "Recovered '%s' from backup copy.", path)
+        return backup, path
+    end
+    if err == "not_found" and bakErr == "not_found" then return nil, "not_found" end
+    return nil, err
+end
+
+-- Crash-safe write: encode, write to "<path>.tmp", keep the previous file as "<path>.bak",
+-- then move the temp file into place. Never leaves a half-written profile behind.
 function Json.WriteFile(path, tbl)
     if type(path) ~= "string" or path == "" then return false, "invalid_path" end
-    local encoded = Json.Encode(tbl)
-    if not encoded or encoded == "" then
+    local okEnc, encoded = pcall(Json.Encode, tbl)
+    if not okEnc or type(encoded) ~= "string" or encoded == "" then
         Logger.Warn("Json", "Failed to encode payload for '%s'", path)
         return false, "encode_failed"
     end
-    local f, openErr = io.open(path, "w")
+
+    local tmpPath = path .. ".tmp"
+    local f, openErr = io.open(tmpPath, "w")
     if not f then
-        Logger.Warn("Json", "Failed to open '%s' for writing: %s", path, tostring(openErr))
+        Logger.Warn("Json", "Failed to open '%s' for writing: %s", tmpPath, tostring(openErr))
         return false, openErr
     end
     local okW, writeErr = f:write(encoded)
-    f:close()
-    if not okW then
-        Logger.Warn("Json", "Failed to write '%s': %s", path, tostring(writeErr))
-        return false, writeErr
+    local okClose = f:close()
+    if not okW or not okClose then
+        os.remove(tmpPath)
+        Logger.Warn("Json", "Failed to write '%s': %s", tmpPath, tostring(writeErr))
+        return false, writeErr or "close_failed"
+    end
+
+    local existing = io.open(path, "r")
+    if existing then
+        existing:close()
+        os.remove(path .. ".bak")
+        if not os.rename(path, path .. ".bak") then
+            os.remove(path) -- rename can fail across volumes/AV locks; never block the save on it
+        end
+    end
+    local okMove, moveErr = os.rename(tmpPath, path)
+    if not okMove then
+        -- Fallback: copy the temp file's contents directly.
+        local direct = io.open(path, "w")
+        if direct then
+            direct:write(encoded)
+            direct:close()
+            os.remove(tmpPath)
+            return true, path
+        end
+        Logger.Warn("Json", "Failed to move '%s' into place: %s", tmpPath, tostring(moveErr))
+        return false, moveErr
     end
     return true, path
 end

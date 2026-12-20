@@ -72,6 +72,7 @@ local LastAlivePollAt = 0.0
 local CachedKeyStructs = {}
 local LastTickTime = 0.0
 local DanceCycleIndex = 0
+local WipedRecoverySince = 0.0
 
 local function CreatePlayerState()
     return {
@@ -223,7 +224,7 @@ local function GetAnimLengthSafe(animObj)
     if not UObjectUtils.IsValid(animObj) then return 0.0 end
     local len = 0.0
     pcall(function()
-        if type(animObj.GetPlayLength) == "function" then
+        if UObjectUtils.HasFunction(animObj, "GetPlayLength") then
             len = tonumber(animObj:GetPlayLength()) or 0.0
         end
     end)
@@ -558,7 +559,7 @@ local function PlayReviveFX(pawn, isDownedEvent)
     local cueTag = UObjectUtils.MakeTagFromString("GameplayCue.Death.Heal.Explode")
     if UObjectUtils.IsValid(asc) and cueTag then
         pcall(function()
-            if type(asc.ExecuteGameplayCue) == "function" then
+            if UObjectUtils.HasFunction(asc, "ExecuteGameplayCue") then
                 asc:ExecuteGameplayCue(cueTag, asc:MakeEffectContext())
             end
         end)
@@ -600,13 +601,6 @@ local function WriteDirectHealthAttribute(pawn, targetHp)
             wrote = true
         end
     end)
-    if wrote then
-        pcall(function()
-            if type(pawn.OnHealthChanged) == "function" then
-                pawn:OnHealthChanged()
-            end
-        end)
-    end
     return wrote
 end
 
@@ -982,6 +976,7 @@ function ReviveSystem.Reset()
     LastTickTime = 0.0
     LastDeaggroAt = 0.0
     LastAlivePollAt = 0.0
+    WipedRecoverySince = 0.0
     Scheduler.CancelByTag("Revive.StandUpDance.0")
     Scheduler.CancelByTag("Revive.StandUpDance.1")
     ReviveOverlay.Destroy()
@@ -1066,8 +1061,30 @@ function ReviveSystem.Tick(now)
     end
 
     if ReviveSystem.Players[0].State == "Wiped" or ReviveSystem.Players[1].State == "Wiped" then
+        -- Retry / checkpoint restarts can reuse the same world and pawns. Once both players have been
+        -- healthy for a moment after a wipe, re-arm the revive system instead of staying disabled.
+        local healthy = true
+        for pid = 0, 1 do
+            local pawn = (pid == 0) and p1Pawn or p2Pawn
+            local maxHp = ReviveSystem.GetMaxHealth(pawn)
+            local thresh = (maxHp > 2.5) and 1.05 or 0.05
+            if ReviveSystem.GetHealth(pawn) <= thresh or HasGameplayTag(UObjectUtils.GetASC(pawn), "Status.DBNO") then
+                healthy = false
+                break
+            end
+        end
+        if not healthy then
+            WipedRecoverySince = 0.0
+        elseif WipedRecoverySince <= 0.0 then
+            WipedRecoverySince = now
+        elseif (now - WipedRecoverySince) >= 2.5 then
+            WipedRecoverySince = 0.0
+            Logger.Info("Revive", "Both players healthy after a team wipe -> revive system re-armed.")
+            ReviveSystem.Reset()
+        end
         return
     end
+    WipedRecoverySince = 0.0
 
     local pawns = { [0] = p1Pawn, [1] = p2Pawn }
     local ctrls = { [0] = p1, [1] = p2 }

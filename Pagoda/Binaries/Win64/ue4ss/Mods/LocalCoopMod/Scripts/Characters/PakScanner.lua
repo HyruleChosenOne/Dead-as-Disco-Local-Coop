@@ -90,16 +90,20 @@ end
 local function ListContainerFiles(root)
     local utocs, paks, infos, seen = {}, {}, {}, {}
 
+    local iteratedNatively = false
     if type(IterateGameDirectories) == "function" then
         pcall(function()
             local dirs = IterateGameDirectories()
             if dirs and dirs.Game and dirs.Game.Content and dirs.Game.Content.Paks then
                 CollectFilesRecursive(dirs.Game.Content.Paks, utocs, paks, infos, seen)
+                iteratedNatively = true
             end
         end)
     end
 
-    if (#utocs == 0 and #paks == 0) and root then
+    -- Shell fallback only when UE4SS could not enumerate the Paks folder at all: io.popen spawns
+    -- cmd.exe (a visible console flash), so an empty ~mods folder must not trigger it.
+    if not iteratedNatively and (#utocs == 0 and #paks == 0) and root then
         local winRoot = root:gsub("/", "\\")
         local function scanExt(ext, dest)
             local ok, p = pcall(io.popen, 'dir /b /s /a-d "' .. winRoot .. '\\*' .. ext .. '" 2>nul')
