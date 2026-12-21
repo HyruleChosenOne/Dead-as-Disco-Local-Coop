@@ -962,7 +962,7 @@ InstallRuntimeHooks = function()
         function()
             EnemyAIDirector.OnAggroSubsystemUpdated()
         end,
-        { DeferredPost = true }
+        { DeferredPost = true, Optional = true } -- EnemyAIDirector.Tick covers games without it
     )
 
     HookRegistry.RegisterScript(

@@ -42,7 +42,13 @@ local function RegisterInternal(kind, funcPath, preFn, postFn, opts)
 
     local okFind, fnObj = pcall(StaticFindObject, funcPath)
     if not (okFind and UObjectUtils.IsValid(fnObj)) then
-        if kind == "Native" then
+        if opts and opts.Optional == true then
+            -- Optional hooks have a polling fallback, so a missing function is not worth a warning.
+            if not rec.ReportedMissing then
+                rec.ReportedMissing = true
+                Logger.Debug("HookRegistry", "Optional hook '%s' not present in this game version; using fallback.", funcPath)
+            end
+        elseif kind == "Native" then
             Logger.Missing("HookRegistry", funcPath, "native UFunction not found")
         else
             local clsPath = funcPath:match("^(.+):[^:]+$")
