@@ -69,7 +69,7 @@ Most options (screen mode, field of view, HUD size, revive options, controller s
 
 ## Credits
 
-- **[HyruleChosenOne](https://github.com/HyruleChosenOne) / [HyliaChosenOne](https://www.nexusmods.com/deadasdisco/mods/1567)**: creator and maintainer
+- **[HyruleChosenOne](https://github.com/HyruleChosenOne)**: creator and maintainer
 - **[RE-UE4SS team](https://github.com/UE4SS-RE/RE-UE4SS)**: Unreal Engine scripting system
 - **Brain Jar Games**: creators of *Dead as Disco*
 - **Dead as Disco modding & CSM community**: character mods, templates and testing
