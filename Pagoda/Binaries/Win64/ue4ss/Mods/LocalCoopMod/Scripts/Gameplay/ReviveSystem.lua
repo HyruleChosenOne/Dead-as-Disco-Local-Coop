@@ -1,7 +1,7 @@
 -- Per-player revive state machine: Alive, Downed, BeingRevived, Invulnerable, Wiped.
--- Intercepts lethal damage via GE_DeathImmune, plays a grounded death animation while
--- waiting for revive, restores HP on recovery with brief i-frames, and triggers a
--- standard team wipe if both players go down simultaneously.
+-- Lethal damage is intercepted with GE_DeathImmune and the player goes down instead. The partner
+-- revives by staying close, faster while dancing next to them; the downed player can also mash to
+-- get up alone after a short wait, at lower health. Both players down at once is a team wipe.
 
 local UEHelpers = require("UEHelpers")
 local UObjectUtils = require("Utils.UObjectUtils")
@@ -102,6 +102,13 @@ local function CreatePlayerState()
         ReviveDanceEndAt = 0.0,
         Health = 100.0,
         MaxHealth = 100.0,
+        SelfGained = 0.0,
+        PartnerGained = 0.0,
+        LastMashAt = 0.0,
+        LastDanceAt = -10.0,
+        PendingMashes = 0,
+        Attempting = false,
+        TickStage = 0,
     }
 end
 
@@ -118,6 +125,11 @@ local CANCEL_GAMEPAD_KEYS = {
 local CANCEL_KB_KEYS = {
     "W", "A", "S", "D", "SpaceBar", "LeftShift", "LeftMouseButton", "RightMouseButton",
 }
+
+-- Dances are on the D-pad (1-4 on keyboard): dancing next to a downed partner speeds the revive.
+local DANCE_GAMEPAD_KEYS = { "Gamepad_DPad_Up", "Gamepad_DPad_Right", "Gamepad_DPad_Down", "Gamepad_DPad_Left" }
+local DANCE_KB_KEYS = { "One", "Two", "Three", "Four" }
+local PrevKeyDown = {}
 
 local function GetKeyStruct(kn)
     local ks = CachedKeyStructs[kn]
@@ -553,8 +565,8 @@ local function PlayReviveFX(pawn, isDownedEvent)
         return
     end
 
+    UITheme.PlayUISound("ReviveDone", true)
     UITheme.PlayUISound("Revive", true)
-    UITheme.PlayUISound("ReviveHeal", true)
     local asc = UObjectUtils.GetASC(pawn)
     local cueTag = UObjectUtils.MakeTagFromString("GameplayCue.Death.Heal.Explode")
     if UObjectUtils.IsValid(asc) and cueTag then
@@ -757,8 +769,8 @@ function ReviveSystem.ProtectPawn(pid, pawn, ctrl)
 end
 
 local function TriggerTeamWipe(pawns, ctrls)
-    Logger.Info("Revive", "Both players downed simultaneously -> triggering Team Wipe / vanilla death!")
-    ReviveOverlay.Destroy()
+    Logger.Info("Revive", "Both players down -> team wipe.")
+    ReviveOverlay.OnTeamWipe()
 
     local assets = EnsureAssetsCached()
     for pid = 0, 1 do
@@ -811,6 +823,13 @@ local function EnterDowned(pid, pawn, ctrl)
     st.DownedPawn = pawn
     st.DownedGEHandles = {}
     st.DownedAvoidTags = {}
+    st.SelfGained = 0.0
+    st.PartnerGained = 0.0
+    st.LastMashAt = 0.0
+    st.LastDanceAt = -10.0
+    st.PendingMashes = 0
+    st.Attempting = false
+    st.TickStage = 0
 
     if UObjectUtils.IsValid(asc) then
         ClearTransientHealGEs(st, asc, pawn, nil)
@@ -848,7 +867,8 @@ local function EnterDowned(pid, pawn, ctrl)
     end
 
     local revCfg = Config.Revive or {}
-    ReviveOverlay.SetState(pid, otherPid, pawn, 0.0, false, 0.0, false, tonumber(revCfg.ReviveRadius) or 260.0)
+    ReviveOverlay.SetState(pid, otherPid, pawn, 0.0, false, 0.0, false, tonumber(revCfg.ReviveRadius) or 260.0, nil)
+    ReviveOverlay.OnDowned(pid)
 
     local who = (pid == 0) and "Player 1" or "Player 2"
     Logger.Info("Revive", "%s entered Downed state (hp=%.1f/%.1f, rescuer=P%d).",
@@ -894,9 +914,15 @@ local function CompleteRevive(pid, pawn, ctrl)
     InputRouting.SetPlayerInputLock(ctrl, "LocalCoop.Downed", false)
     pcall(function() if pawn.CharacterMovement then pawn.CharacterMovement:SetMovementMode(1) end end)
 
-    -- 4. Guaranteed 3-tier HP restoration (verified synchronously)
+    -- 4. Guaranteed 3-tier HP restoration. Getting up alone restores less than a partner revive;
+    -- a mixed revive lands in between, weighted by who did the work.
     local maxHp = ReviveSystem.GetMaxHealth(pawn)
-    local pct = math.max(0.25, math.min(1.0, tonumber(revCfg.ReviveHealthPercent) or 0.60))
+    local partnerPct = math.max(0.25, math.min(1.0, tonumber(revCfg.ReviveHealthPercent) or 0.60))
+    local selfPct = math.max(0.10, math.min(partnerPct, tonumber(revCfg.SelfReviveHealthPercent) or 0.35))
+    local total = (st.SelfGained or 0.0) + (st.PartnerGained or 0.0)
+    local selfShare = (total > 0.001) and ((st.SelfGained or 0.0) / total) or 0.0
+    local pct = partnerPct + (selfPct - partnerPct) * selfShare
+    local bySelf = selfShare >= 0.5
     local targetHp = math.max(4.0, math.ceil(maxHp * pct))
     local healMethod = RestoreHealthGuaranteed(st, pawn, asc, targetHp, maxHp)
 
@@ -914,7 +940,7 @@ local function CompleteRevive(pid, pawn, ctrl)
     end
 
     ReviveSystem.ProtectPawn(pid, pawn, ctrl)
-    ReviveOverlay.Destroy()
+    ReviveOverlay.OnRevived(pid, pawn, bySelf, invulnDur)
     PlayReviveFX(pawn, false)
     StartReviveStandUpDance(pid, st, pawn)
 
@@ -923,8 +949,8 @@ local function CompleteRevive(pid, pawn, ctrl)
     end
 
     local who = (pid == 0) and "Player 1" or "Player 2"
-    Logger.Info("Revive", "%s revived cleanly (hp=%.1f/%.1f, method=%s, iFrames=%.1fs).",
-        who, ReviveSystem.GetHealth(pawn), maxHp, tostring(healMethod), invulnDur)
+    Logger.Info("Revive", "%s back up (hp=%.1f/%.1f, self=%d%%, method=%s, iFrames=%.1fs).",
+        who, ReviveSystem.GetHealth(pawn), maxHp, math.floor(selfShare * 100 + 0.5), tostring(healMethod), invulnDur)
 end
 
 function ReviveSystem.EvaluatePlayer(pid, pawn, ctrl)
@@ -999,20 +1025,54 @@ function ReviveSystem.Reset()
     GrantedRevivePawns = {}
 end
 
-local function IsRescuerHoldingRevive(rescuerPid, rescuerCtrl)
-    if not UObjectUtils.IsLive(rescuerCtrl) then return false end
-    local revCfg = Config.Revive or {}
-    for _, kn in ipairs(revCfg.ReviveHoldGamepadKeys or { "Gamepad_FaceButton_Left", "Gamepad_FaceButton_Bottom" }) do
-        local ok, down = pcall(function() return rescuerCtrl:IsInputKeyDown(GetKeyStruct(kn)) end)
-        if ok and down == true then return true end
+local function KeyPressedEdge(pid, ctrl, keyName)
+    local id = tostring(pid) .. ":" .. keyName
+    local down = false
+    pcall(function() down = (ctrl:IsInputKeyDown(GetKeyStruct(keyName)) == true) end)
+    local was = PrevKeyDown[id] == true
+    PrevKeyDown[id] = down
+    return down and not was
+end
+
+local function UsesKeyboard(pid)
+    return pid == 0 and InputRouting.OffsetGamepad == true
+end
+
+local function PollRescuerDance(rescuerPid, rescuerCtrl, st, now)
+    if not UObjectUtils.IsLive(rescuerCtrl) then return end
+    for _, kn in ipairs(DANCE_GAMEPAD_KEYS) do
+        if KeyPressedEdge(rescuerPid, rescuerCtrl, kn) then st.LastDanceAt = now end
     end
     if rescuerPid == 0 then
-        for _, kn in ipairs(revCfg.ReviveHoldKeyboardKeys or { "E", "F" }) do
-            local ok, down = pcall(function() return rescuerCtrl:IsInputKeyDown(GetKeyStruct(kn)) end)
-            if ok and down == true then return true end
+        for _, kn in ipairs(DANCE_KB_KEYS) do
+            if KeyPressedEdge(rescuerPid, rescuerCtrl, kn) then st.LastDanceAt = now end
         end
     end
-    return false
+end
+
+local function DownedMashed(downedPid, downedCtrl)
+    if not UObjectUtils.IsLive(downedCtrl) then return false end
+    local key = UsesKeyboard(downedPid) and "SpaceBar" or "Gamepad_FaceButton_Bottom"
+    return KeyPressedEdge(downedPid, downedCtrl, key)
+end
+
+-- Per-frame key polling while someone is down, so quick taps between 50 ms ticks still count.
+function ReviveSystem.PollInput(_, now)
+    local downedPid = nil
+    for pid = 0, 1 do
+        local s = ReviveSystem.Players[pid].State
+        if s == "Downed" or s == "BeingRevived" then downedPid = pid break end
+    end
+    if downedPid == nil or InputRouting.IsGamePaused() then return end
+    local st = ReviveSystem.Players[downedPid]
+    local rPid = (downedPid == 0) and 1 or 0
+    local revCfg = Config.Revive or {}
+    if revCfg.SelfReviveEnabled ~= false and DownedMashed(downedPid, SessionManager.GetController(downedPid)) then
+        st.PendingMashes = (st.PendingMashes or 0) + 1
+    end
+    if revCfg.DanceBoost ~= false then
+        PollRescuerDance(rPid, SessionManager.GetController(rPid), st, now or os.clock())
+    end
 end
 
 function ReviveSystem.Tick(now)
@@ -1199,43 +1259,73 @@ function ReviveSystem.Tick(now)
     end)
     local inRange = (d2 <= radius * radius)
     local distMeters = (d2 < math.huge) and (math.sqrt(d2) / 100.0) or 0.0
-    local holding = inRange and IsRescuerHoldingRevive(rPid, rCtrl)
+    local dancing = revCfg.DanceBoost ~= false
+        and (now - (st.LastDanceAt or -10.0)) <= (tonumber(revCfg.DanceBoostWindow) or 1.3)
+    local boosting = inRange and dancing
 
-    local holdDur = math.max(0.25, tonumber(revCfg.ReviveHoldDuration or revCfg.ReviveDuration) or 0.85)
-    local proxDur = tonumber(revCfg.ReviveProximityDuration) or 1.65
+    local reviveDur = math.max(0.4, tonumber(revCfg.ReviveDuration or revCfg.ReviveProximityDuration) or 2.0)
+    local boostMul = math.max(1.0, tonumber(revCfg.DanceBoostMultiplier) or 2.2)
     local grace = tonumber(revCfg.ReviveGracePeriod) or 2.5
     local decay = tonumber(revCfg.ReviveDecayRate) or 0.12
 
+    local selfOn = revCfg.SelfReviveEnabled ~= false
+    local mashIn = selfOn and math.max(0.0, ((st.DownedAt or now) + (tonumber(revCfg.SelfReviveDelay) or 5.0)) - now) or -1.0
+    local mashes = (selfOn and mashIn <= 0.0) and (st.PendingMashes or 0) or 0
+    st.PendingMashes = 0
+
+    local prev = st.ReviveProgress or 0.0
+    local partnerGain, selfGain = 0.0, 0.0
     if inRange then
         st.OutOfRangeTime = 0.0
-        local wasWaiting = (st.State == "Downed")
-        if holding then
-            st.State = "BeingRevived"
-            st.ReviveProgress = math.min(1.0, (st.ReviveProgress or 0.0) + (dt / holdDur))
-        elseif proxDur > 0.05 then
-            st.State = "BeingRevived"
-            st.ReviveProgress = math.min(1.0, (st.ReviveProgress or 0.0) + (dt / proxDur))
-        else
-            st.State = "Downed"
-        end
-        if wasWaiting and st.State == "BeingRevived" then
-            Logger.Info("Revive", "Player %d reviving Player %d (dist=%.1fm, hold=%s).",
-                rPid + 1, downedPid + 1, distMeters, tostring(holding))
-        end
-
-        if st.ReviveProgress >= 1.0 then
-            CompleteRevive(downedPid, dPawn, dCtrl)
-            return
-        end
+        partnerGain = (dt / reviveDur) * (boosting and boostMul or 1.0)
     else
-        st.State = "Downed"
         st.OutOfRangeTime = (st.OutOfRangeTime or 0.0) + dt
-        if st.OutOfRangeTime >= grace then
-            st.ReviveProgress = math.max(0.0, (st.ReviveProgress or 0.0) - (decay * dt))
+    end
+    if mashes > 0 then
+        selfGain = math.min(3, mashes) / math.max(5.0, tonumber(revCfg.SelfRevivePresses) or 22.0)
+        st.LastMashAt = now
+    end
+
+    if partnerGain + selfGain > 0.0 then
+        st.ReviveProgress = math.min(1.0, prev + partnerGain + selfGain)
+        st.PartnerGained = (st.PartnerGained or 0.0) + partnerGain
+        st.SelfGained = (st.SelfGained or 0.0) + selfGain
+        if not st.Attempting then
+            st.Attempting = true
+            UITheme.PlayUISound("ReviveStart", revCfg.EnableReviveAudioFX ~= false)
+        end
+    elseif st.OutOfRangeTime >= grace and (now - (st.LastMashAt or 0.0)) > 0.8 then
+        st.ReviveProgress = math.max(0.0, prev - decay * dt)
+        if st.Attempting and st.ReviveProgress <= 0.0 then
+            st.Attempting = false
+            st.TickStage = 0
+            UITheme.PlayUISound("ReviveLost", revCfg.EnableReviveAudioFX ~= false)
         end
     end
 
-    ReviveOverlay.SetState(downedPid, rPid, dPawn, st.ReviveProgress, inRange, distMeters, holding, radius)
+    local stage = math.floor((st.ReviveProgress or 0.0) * 4.0)
+    if stage > (st.TickStage or 0) and stage < 4 then
+        UITheme.PlayUISound("ReviveTick", revCfg.EnableReviveAudioFX ~= false)
+    end
+    st.TickStage = stage
+
+    local wasWaiting = (st.State == "Downed")
+    st.State = (inRange or (now - (st.LastMashAt or 0.0)) < 0.8) and "BeingRevived" or "Downed"
+    if wasWaiting and st.State == "BeingRevived" and inRange then
+        Logger.Info("Revive", "Player %d reviving Player %d (%.1fm).", rPid + 1, downedPid + 1, distMeters)
+    end
+
+    if st.ReviveProgress >= 1.0 then
+        CompleteRevive(downedPid, dPawn, dCtrl)
+        return
+    end
+
+    ReviveOverlay.SetState(downedPid, rPid, dPawn, st.ReviveProgress, inRange, distMeters, boosting, radius, {
+        SelfEnabled = selfOn,
+        MashIn = mashIn,
+        Mashing = (now - (st.LastMashAt or 0.0)) < 0.5,
+        Dancing = dancing,
+    })
 end
 
 return ReviveSystem

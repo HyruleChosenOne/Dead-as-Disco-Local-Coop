@@ -700,7 +700,7 @@ InstallRuntimeHooks = function()
                     end
                 end
                 InputRouting.RestoreInputForAllPlayers()
-                P2Menu.Open(1, 2) -- Tab 1 (CHARACTER), Sub 2 (OUTFITS)
+                P2Menu.Open("style", "jacket")
             end, true)
         end
     end)
@@ -720,7 +720,7 @@ InstallRuntimeHooks = function()
                     end
                 end
                 InputRouting.RestoreInputForAllPlayers()
-                P2Menu.Open(2, 1) -- Tab 2 (MOVES / Boss Skills)
+                P2Menu.Open("skills")
             end, true)
         end
     end)
@@ -1074,10 +1074,12 @@ Scheduler.Start()
 -- Per-frame: Smooth Arena Camera midpoint, P2 Menu transitions, 3D/projected Revive circle & P1/P2 floor markers
 Scheduler.OnFrame("MidpointCamera", ViewportController.TickDynamicMidpointCamera)
 Scheduler.OnFrame("P2MenuTransition", P2Menu.TickTransition)
+Scheduler.OnFrame("ReviveInput", ReviveSystem.PollInput)
 Scheduler.OnFrame("ReviveOverlay", ReviveOverlay.TickFrame)
+Scheduler.OnFrame("Toasts", Notifications.TickFrame)
 Scheduler.OnFrame("PlayerMarkers", PlayerMarkers.TickFrame)
 
--- 50ms interactive loop: P2 Menu input, Revive hold/proximity FSM, Pause & Join bridge, Dive Bar prompt, Toasts
+-- 50ms interactive loop: P2 Menu input, Revive FSM, Pause & Join bridge, Dive Bar prompt, Toasts
 Scheduler.Every(50, "FastInteractive", function(now)
     P2Menu.TickInput(now)
     InputRouting.TickPauseSafety(now)

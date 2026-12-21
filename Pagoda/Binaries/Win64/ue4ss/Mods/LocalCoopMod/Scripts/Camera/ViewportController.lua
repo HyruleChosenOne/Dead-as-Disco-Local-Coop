@@ -478,6 +478,20 @@ function ViewportController.CycleScreenMode(allowArenaInDiveBarSetting)
     ViewportController.ApplyScreenMode(ViewportController.CurrentScreenMode, false)
 end
 
+-- Menu-driven screen mode step in either direction (the hotkey only cycles forward).
+function ViewportController.StepScreenMode(delta)
+    ViewportController.InCutsceneFullscreen = false
+    ViewportController.SavedPreCutsceneMode = nil
+    SessionManager.SetCutsceneState(false)
+    local step = (tonumber(delta) or 1) >= 0 and 1 or 2
+    ViewportController.CurrentScreenMode = (ViewportController.CurrentScreenMode + step) % 3
+    if ViewportController.CurrentScreenMode == 0 or ViewportController.CurrentScreenMode == 1 then
+        ViewportController.LastSplitScreenMode = ViewportController.CurrentScreenMode
+    end
+    if Callbacks.SaveProfile then UObjectUtils.SafeCall("Viewport.Save", Callbacks.SaveProfile) end
+    ViewportController.ApplyScreenMode(ViewportController.CurrentScreenMode, false)
+end
+
 function ViewportController.EnterCutsceneFullscreen(reason)
     local vpCfg = Config.Viewport or {}
     if vpCfg.AutoFullscreenOnCutscene == false then return end
@@ -691,6 +705,25 @@ function ViewportController.CycleFOVPreset()
     if Callbacks.Notify then
         Callbacks.Notify("Camera FOV: " .. ViewportController.GetFOVModeLabel(), "Info")
     end
+end
+
+local FOV_STEPS = {
+    { Enabled = false, Fov = 90.0 },
+    { Enabled = true,  Fov = 100.0 },
+    { Enabled = true,  Fov = 112.0 },
+}
+
+-- Silent FOV step for the menu, which shows the new value in place.
+function ViewportController.StepFOVPreset(delta)
+    local cur = 1
+    if ViewportController.CustomFOVEnabled then
+        cur = ((tonumber(ViewportController.CustomFOV) or 100.0) >= 106.0) and 3 or 2
+    end
+    local nextIdx = ((cur - 1 + ((tonumber(delta) or 1) >= 0 and 1 or -1)) % #FOV_STEPS) + 1
+    ViewportController.CustomFOVEnabled = FOV_STEPS[nextIdx].Enabled
+    ViewportController.CustomFOV = FOV_STEPS[nextIdx].Fov
+    ViewportController.ApplyCustomFOV()
+    if Callbacks.SaveProfile then UObjectUtils.SafeCall("Viewport.SaveFOV", Callbacks.SaveProfile) end
 end
 
 local function NormalizeAngleDeg(a)

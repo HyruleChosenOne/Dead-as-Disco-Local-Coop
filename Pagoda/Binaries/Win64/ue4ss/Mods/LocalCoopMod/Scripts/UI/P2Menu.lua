@@ -1,11 +1,11 @@
--- 5-tab Player 2 customization and settings menu (Dive Bar full mode / mid-match paused mode).
--- Polls P2's controller exclusively while locking P2 gameplay input so P1 stays uninterrupted.
+-- Player 2's own menu, laid out like the game's Cosmetics station: tabs across the top, an icon
+-- strip of categories, a paged grid (or a short paged list) and a details panel. Nothing scrolls;
+-- long categories split into pages. Only Player 2's controller drives it, and P2's gameplay input
+-- stays locked while it is open so P1 is never interrupted.
 
 local UObjectUtils = require("Utils.UObjectUtils")
-local Perf = require("Utils.Perf")
 local Logger = require("Utils.Logger")
 local Scheduler = require("Core.Scheduler")
-local HookRegistry = require("Core.HookRegistry")
 local SessionManager = require("Core.SessionManager")
 local CatalogService = require("State.CatalogService")
 local ProfileStore = require("State.ProfileStore")
@@ -15,146 +15,93 @@ local ViewportController = require("Camera.ViewportController")
 local VanillaHUD = require("UI.VanillaHUD")
 local InputRouting = require("Input.InputRouting")
 local UITheme = require("UI.UITheme")
+local GameUI = require("UI.GameUI")
 
 local P2Menu = {}
 
 local Config = {}
 local Callbacks = {}
 
-local VISIBLE_ROWS = 8
-local MAX_SUB_PILLS = 8
-local LIMITED_TABS = { 1, 2, 5 }
+local C = UITheme.Colors
+local F = UITheme.Fonts
 
-local TAB_DEFS = {
-    { Id = "character", Label = "CHARACTER", LimitedLabel = "MODELS",   Title = "CHARACTER CUSTOMIZATION", Accent = UITheme.Colors.Magenta, IconKey = "TabChar" },
-    { Id = "moves",     Label = "MOVES",     LimitedLabel = "ATTACKS",  Title = "BOSS SKILLS & BUILDS",    Accent = UITheme.Colors.Cyan,    IconKey = "TabMoves" },
-    { Id = "dances",    Label = "DANCES",    LimitedLabel = "DANCES",   Title = "D-PAD DANCE WHEEL",       Accent = UITheme.Colors.Gold,    IconKey = "TabDances" },
-    { Id = "upgrades",  Label = "UPGRADES",  LimitedLabel = "UPGRADES", Title = "IDOL UPGRADES",           Accent = UITheme.Colors.Violet,  IconKey = "TabUpgrades" },
-    { Id = "settings",  Label = "SETTINGS",  LimitedLabel = "SETTINGS", Title = "SETTINGS",                Accent = UITheme.Colors.Emerald, IconKey = "TabCoop" },
+-- 960x540 maps 1:1 onto a split-screen half at 1080p and scales up in the shared view.
+local DESIGN_W, DESIGN_H = 960.0, 540.0
+local GRID_COLS, GRID_ROWS = 5, 3
+local GRID_PAGE = GRID_COLS * GRID_ROWS
+local LIST_ROWS = 7
+local LIST_ROWS_TALL = 10
+local MAX_STRIP = 7
+
+local INK        = { R = 0.016, G = 0.008, B = 0.030, A = 0.95 }
+local INK_BAND   = { R = 0.040, G = 0.020, B = 0.068, A = 0.98 }
+local PLATE      = { R = 0.085, G = 0.044, B = 0.130, A = 0.96 }
+local PLATE_SOFT = { R = 0.060, G = 0.030, B = 0.095, A = 0.90 }
+local PINK       = C.Magenta
+local YELLOW     = C.Gold
+local WHITE      = C.TextPrimary
+local MUTED      = { R = 0.78, G = 0.74, B = 0.86, A = 0.62 }
+local ICON_DIM   = { R = 1.0, G = 1.0, B = 1.0, A = 0.55 }
+local ICON_FULL  = { R = 1.0, G = 1.0, B = 1.0, A = 1.0 }
+
+local TABS = {
+    { Id = "style",    Label = "STYLE" },
+    { Id = "skills",   Label = "SKILLS" },
+    { Id = "dances",   Label = "DANCES" },
+    { Id = "upgrades", Label = "UPGRADES" },
+    { Id = "options",  Label = "OPTIONS" },
+}
+-- Mid-match the menu pauses the game and offers what is safe to change in a fight.
+local MATCH_TABS = { style = true, skills = true, options = true }
+local LEGACY_TAB_IDS = { "style", "skills", "dances", "upgrades", "options" }
+
+local COSMETIC_CATS = {
+    { Id = "jacket", Label = "JACKETS",    Short = "JACKET", Icon = "IconJacket", Slot = 2 },
+    { Id = "hair",   Label = "HAIR",       Short = "HAIR",   Icon = "IconHair",   Slot = 5 },
+    { Id = "shades", Label = "SHADES",     Short = "SHADES", Icon = "IconShades", Slot = 3 },
+    { Id = "sticks", Label = "DRUMSTICKS", Short = "STICKS", Icon = "IconSticks", Slot = 4 },
+    { Id = "body",   Label = "BODY TYPE",  Short = "BODY",   Icon = "IconBody",   Slot = 1 },
 }
 
-local CHARACTER_SUBS = {
-    { Kind = "models",  Pill = "MODELS",  Label = "Character Models (Vanilla + CSM)" },
-    { Kind = "presets", Pill = "OUTFITS", Label = "Outfit Presets" },
-    { Kind = "slot",    Pill = "JACKETS", Label = "Jackets & Tops",          Slots = { 2 } },
-    { Kind = "multi",   Pill = "HEAD",    Label = "Hair, Headgear & Glasses",Slots = { 5, 3 } },
-    { Kind = "multi",   Pill = "GEAR",    Label = "Drumsticks & Body Type",  Slots = { 4, 1 } },
-    { Kind = "tint",    Pill = "TINT",    Label = "P2 Rim Tint & Colors" },
+local IDOL_ICONS = {
+    Charlie = "IdolCharlie", Dancer = "IdolDancer", Doll = "IdolDoll",
+    Prophet = "IdolProphet", Rebel = "IdolRebel", Shred = "IdolShred",
 }
 
-local SLOT_DISCO_ACCENTS = {
-    UITheme.Colors.Magenta,
-    UITheme.Colors.Cyan,
-    UITheme.Colors.Gold,
-    UITheme.Colors.Emerald,
-    UITheme.Colors.Violet,
-}
-
-local SLOT_SHORT_TAGS = {
-    [1] = "BODY",
-    [2] = "JACKET",
-    [3] = "GLASSES",
-    [4] = "STICKS",
-    [5] = "HAIR",
-}
+local DANCE_DIRS = { "UP", "RIGHT", "DOWN", "LEFT" }
 
 local State = {
     IsOpen = false,
     IsClosing = false,
-    IsLimitedMatchMode = false,
+    MatchMode = false,
     PausedGameForMenu = false,
     PausedSongComps = {},
-    AnimProgress = 0.0,
-    TabIndex = 1,
-    SubIndex = 1,
-    SelectedIndex = 1,
-    WindowStart = 1,
-    Items = {},
-    SubLabels = {},
     OpenedAt = 0.0,
     LastActivateAt = 0.0,
+    TabId = "style",
+    CatIndex = { style = 3, skills = 1, dances = 1, upgrades = 1, options = 1 },
+    Strip = {},
+    Category = nil,
+    Items = {},
+    Cursor = 1,
+    Context = nil,
+    ConfirmIndex = nil,
+    ConfirmUntil = 0.0,
+    Family = "Xbox",
+    -- animation clocks
+    OpenAnim = 0.0,
+    ContentAnimAt = -10.0,
+    ContentDir = 1,
+    PopAt = -10.0,
+    PopKey = nil,
+    FlashAt = -10.0,
+    FlashIndex = nil,
 }
 
-local UI = {
-    Widget = nil,
-    ModalBorder = nil,
-    OwnerPC = nil,
-    World = nil,
-    PanelSlot = nil,
-    AttachedHost = nil,
-
-    NavBoxes = {},
-    NavButtons = {},
-    NavCards = {},
-    NavBars = {},
-    NavTexts = {},
-    IsoPill = nil,
-    IsoText = nil,
-
-    SectionTitle = nil,
-    CountText = nil,
-    CloseBtn = nil,
-
-    SlotGridWrap = nil,
-    SlotButtons = {},
-    SlotCardBoxes = {},
-    SlotCards = {},
-    SlotHeaders = {},
-    SlotNames = {},
-    SlotIconBoxes = {},
-    SlotIcons = {},
-
-    FilterBarWrap = nil,
-    SubPrevBtn = nil,
-    SubNextBtn = nil,
-    SubPrevText = nil,
-    SubNextText = nil,
-    SubPillWraps = {},
-    SubPillButtons = {},
-    SubPillCards = {},
-    SubPillTexts = {},
-
-    RowBoxes = {},
-    RowButtons = {},
-    RowCards = {},
-    RowBars = {},
-    RowIconBoxes = {},
-    RowIcons = {},
-    RowNames = {},
-    RowPillBgs = {},
-    RowPillTexts = {},
-
-    ScrollWrap = nil,
-    ScrollUpBtn = nil,
-    ScrollUpCard = nil,
-    ScrollUpIcon = nil,
-    ScrollUpText = nil,
-    ScrollDownBtn = nil,
-    ScrollDownCard = nil,
-    ScrollDownIcon = nil,
-    ScrollDownText = nil,
-    ScrollThumbCard = nil,
-    ScrollBeforeSlot = nil,
-    ScrollThumbSlot = nil,
-    ScrollAfterSlot = nil,
-
-    DetailIconBox = nil,
-    DetailIcon = nil,
-    DetailPill = nil,
-    DetailPillText = nil,
-    DetailTitle = nil,
-    DetailMeta = nil,
-    DetailDesc = nil,
-
-    EquipBtn = nil,
-    EquipCard = nil,
-    EquipText = nil,
-    LegendText = nil,
-}
+local UI = {}
 
 local PrevInputs = {}
 local HoldNextRepeat = {}
-local PrevButtons = {}
 local CachedKeyStructs = {}
 local IconWarmupQueued = false
 
@@ -167,9 +114,19 @@ local function GetKeyStruct(kn)
     return ks
 end
 
+local function MenuCfg() return Config.P2Menu or {} end
+local function AudioOn() return MenuCfg().EnableMenuAudio ~= false end
+local function Sound(kind) UITheme.PlayUISound(kind, AudioOn()) end
+
+local function Pretty(token)
+    local s = tostring(token or ""):gsub("_", " ")
+    return s
+end
+
 function P2Menu.Init(config, callbacks)
     Config = config or {}
     Callbacks = callbacks or {}
+    GameUI.Init(Config)
     ViewportController.RegisterModWidget("P2Menu", function() return UI.Widget end)
 end
 
@@ -182,97 +139,467 @@ function P2Menu.IsPausedByP2Menu()
 end
 
 -- ============================================================================
--- RESPONSIVE ANCHORS & SMOOTH OPEN / CLOSE TRANSITION
+-- DATA MODEL
 -- ============================================================================
 
-local function UpdatePanelAnchors()
-    if not UObjectUtils.IsValid(UI.PanelSlot) then return end
-    local minX, minY, maxX, maxY
-    if State.IsLimitedMatchMode then
-        minX, minY, maxX, maxY = 0.140, 0.060, 0.860, 0.940
+local function TabAllowed(tabId)
+    return (not State.MatchMode) or MATCH_TABS[tabId] == true
+end
+
+local function TabIndexOf(tabId)
+    for i, t in ipairs(TABS) do
+        if t.Id == tabId then return i end
+    end
+    return 1
+end
+
+local function BuildStrip(tabId)
+    local p2 = ProfileStore.GetP2()
+    local strip = {}
+    if tabId == "style" then
+        strip[#strip + 1] = { Id = "character", Label = "CHARACTER", Short = "CHARACTER", Icon = "IdolCharlie", Layout = "list" }
+        if not State.MatchMode then
+            strip[#strip + 1] = { Id = "outfits", Label = "OUTFITS", Short = "OUTFITS", Text = "SETS", Layout = "list" }
+            for _, cat in ipairs(COSMETIC_CATS) do
+                strip[#strip + 1] = { Id = cat.Id, Label = cat.Label, Short = cat.Short, Icon = cat.Icon, Layout = "grid", Slot = cat.Slot }
+            end
+        end
+    elseif tabId == "skills" then
+        for s = 0, 3 do
+            strip[#strip + 1] = {
+                Id = "atk" .. (s + 1), Label = "ATTACK SLOT " .. (s + 1), Short = "SLOT " .. (s + 1),
+                IconDef = p2.BossAbilitySlots and p2.BossAbilitySlots[s] or nil, Text = tostring(s + 1),
+                Layout = "grid", Slot = s,
+            }
+        end
+        strip[#strip + 1] = { Id = "builds", Label = "BUILDS", Short = "BUILDS", Icon = "Swords", Layout = "list" }
+    elseif tabId == "dances" then
+        for s = 0, 3 do
+            strip[#strip + 1] = {
+                Id = "dance" .. (s + 1), Label = "D-PAD " .. DANCE_DIRS[s + 1], Short = DANCE_DIRS[s + 1],
+                IconDef = p2.DanceSlots and p2.DanceSlots[s] or nil, Text = DANCE_DIRS[s + 1]:sub(1, 1),
+                Layout = "grid", Slot = s,
+            }
+        end
+    elseif tabId == "upgrades" then
+        local ordered = CatalogService.Ordered or {}
+        local order = (ordered.IdolOrder and #ordered.IdolOrder > 0) and ordered.IdolOrder
+            or { "Charlie", "Dancer", "Shred", "Rebel", "Prophet", "Doll" }
+        for _, idol in ipairs(order) do
+            if #strip >= MAX_STRIP then break end
+            local style = UITheme.GetIdolStyle(idol)
+            strip[#strip + 1] = {
+                Id = "idol:" .. idol, Label = (style.Label or idol):upper(), Short = (style.Label or idol):upper(),
+                Icon = IDOL_ICONS[idol], Text = (style.Label or idol):sub(1, 2):upper(),
+                Accent = style.Color, Layout = "grid", Idol = idol,
+            }
+        end
     else
-        local mode = ViewportController.GetEffectiveScreenMode()
-        minX, minY, maxX, maxY = 0.015, 0.020, 0.620, 0.980
-        if mode == 1 then
-            minX, minY, maxX, maxY = 0.020, 0.020, 0.980, 0.720
-        elseif mode == 2 then
-            minX, minY, maxX, maxY = 0.020, 0.040, 0.580, 0.960
+        strip[#strip + 1] = { Id = "options", Label = "OPTIONS", Short = "OPTIONS", Layout = "list", Tall = true }
+    end
+    return strip
+end
+
+local function NotifyLater()
+    Scheduler.ReplaceDelay(80, "P2Menu.AsyncRefresh", function()
+        if State.IsOpen then P2Menu.Refresh() end
+    end, true)
+end
+
+local function CharacterItems(items)
+    if #CharacterApplier.List == 0 then CharacterApplier.ScanAll() end
+    local p2 = ProfileStore.GetP2()
+    local curKey = tostring(p2.CharacterKey or "Default")
+    local expOn = CharacterApplier.IsExperimentalEnabled()
+    for _, entry in ipairs(CharacterApplier.List) do
+        if (not entry.IsExperimental) or expOn then
+            local isCur = (tostring(entry.Key) == curKey)
+            local isCSM = (entry.Source == "CSM")
+            local badge = isCSM and "MOD" or (entry.IsExperimental and tostring(entry.Badge or "EXP"):upper() or nil)
+            items[#items + 1] = {
+                Name = entry.Name,
+                Equipped = isCur,
+                Badge = badge,
+                BadgeColor = isCSM and PINK or C.Amber,
+                Kicker = isCSM and "CHARACTER MOD" or "CHARACTER",
+                Desc = (entry.Description and entry.Description ~= "") and entry.Description
+                    or ("From " .. tostring(entry.Container or "the base game") .. "."),
+                Status = isCur and "PLAYING AS THIS CHARACTER" or nil,
+                ActionLabel = isCur and "SELECTED" or "SELECT",
+                Sound = "Equip",
+                OnActivate = (not isCur) and function()
+                    if Callbacks.ApplyCharacter then Callbacks.ApplyCharacter(entry.Key) end
+                end or nil,
+            }
         end
     end
-    pcall(function()
-        UI.PanelSlot:SetAnchors({ Minimum = { X = minX, Y = minY }, Maximum = { X = maxX, Y = maxY } })
-        UI.PanelSlot:SetOffsets({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
-    end)
+    State.Context = {
+        Label = "RESCAN MODS",
+        Fn = function()
+            local list = CharacterApplier.ScanAll()
+            if Callbacks.Notify then
+                Callbacks.Notify(string.format("Found %d characters", #list), "Info")
+            end
+        end,
+    }
 end
 
-local function ApplyTransitionVisuals(alpha)
-    if not UObjectUtils.IsValid(UI.ModalBorder) then return end
-    local a = math.max(0.0, math.min(1.0, alpha or 1.0))
-    local ease = 1.0 - ((1.0 - a) * (1.0 - a))
-    local sc = 0.92 + 0.08 * ease
-    pcall(function()
-        UI.ModalBorder:SetRenderTransformPivot({ X = 0.5, Y = 0.5 })
-        UI.ModalBorder:SetRenderScale({ X = sc, Y = sc })
-        UI.ModalBorder:SetRenderOpacity(ease)
-    end)
-end
-
-local function FinishCloseCleanup()
-    State.IsClosing = false
-    State.AnimProgress = 0.0
-    if UObjectUtils.IsValid(UI.Widget) then
-        pcall(function() UI.Widget:SetVisibility(1) end)
-        pcall(function() UI.Widget:RemoveFromParent() end)
+local function OutfitItems(items)
+    local p2 = ProfileStore.GetP2()
+    local isModChar = (p2.CharacterKey ~= nil and p2.CharacterKey ~= "Default")
+    local presets = (Config.Loadouts and Config.Loadouts.OutfitPresets) or {}
+    for idx, pr in ipairs(presets) do
+        local active = (not isModChar) and (not p2.CustomPieceOverride) and (idx == p2.OutfitPresetIndex)
+        items[#items + 1] = {
+            Name = pr.Name or ("Outfit " .. idx),
+            Equipped = active,
+            Kicker = "OUTFIT",
+            Desc = string.format("Jacket  %s\nHair  %s\nShades  %s\nSticks  %s",
+                Pretty(pr.Jacket), Pretty(pr.Hair), Pretty(pr.Glasses), Pretty(pr.Drumsticks)),
+            Status = active and "WEARING THIS OUTFIT" or (isModChar and "SWITCHES BACK TO CHARLIE" or nil),
+            StatusColor = (not active and isModChar) and C.Amber or nil,
+            ActionLabel = active and "WEARING" or "WEAR",
+            Sound = "Equip",
+            OnActivate = (not active) and function()
+                if Callbacks.ApplyOutfitPreset then Callbacks.ApplyOutfitPreset(idx) end
+            end or nil,
+        }
     end
 end
 
-function P2Menu.TickTransition(dt)
-    if not (State.IsOpen or State.IsClosing) then return end
-    local menuCfg = Config.P2Menu or {}
-    local dur = math.max(0.02, tonumber(menuCfg.OpenTransitionDuration) or 0.14)
-    local step = ((dt and dt > 0) and dt or 0.016) / dur
-
-    if State.IsOpen and not State.IsClosing then
-        if State.AnimProgress < 1.0 then
-            State.AnimProgress = math.min(1.0, State.AnimProgress + step)
-            ApplyTransitionVisuals(State.AnimProgress)
-        end
-    elseif State.IsClosing then
-        State.AnimProgress = math.max(0.0, State.AnimProgress - step)
-        ApplyTransitionVisuals(State.AnimProgress)
-        if State.AnimProgress <= 0.0 then
-            FinishCloseCleanup()
-        end
+local function CosmeticItems(items, cat)
+    local p2 = ProfileStore.GetP2()
+    local ordered = CatalogService.Ordered or {}
+    local isModChar = (p2.CharacterKey ~= nil and p2.CharacterKey ~= "Default")
+    local eqDef = p2.CosmeticSlots and p2.CosmeticSlots[cat.Slot] or nil
+    for _, entry in ipairs((ordered.CosmeticsBySlot and ordered.CosmeticsBySlot[cat.Slot]) or {}) do
+        local isEq = UObjectUtils.IsValid(eqDef) and UObjectUtils.Same(eqDef, entry.Def)
+        local switches = isModChar and cat.Slot ~= 4
+        items[#items + 1] = {
+            Name = entry.Name,
+            IconDef = entry.Def,
+            Equipped = isEq,
+            Kicker = cat.Short,
+            Desc = UITheme.CleanRichText(entry.Description),
+            Status = isEq and "EQUIPPED" or (switches and "SWITCHES BACK TO CHARLIE" or nil),
+            StatusColor = (not isEq and switches) and C.Amber or nil,
+            ActionLabel = isEq and "EQUIPPED" or "EQUIP",
+            Sound = "Equip",
+            OnActivate = (not isEq) and function()
+                if Callbacks.EquipCosmetic then Callbacks.EquipCosmetic(cat.Slot, entry.Def) end
+            end or nil,
+        }
     end
 end
+
+local function SkillItems(items, cat)
+    local ordered = CatalogService.Ordered or {}
+    local slot = cat.Slot
+    for _, entry in ipairs(ordered.BossAbilities or {}) do
+        local eqSlot = ProfileStore.FindP2BossSlot(entry.Def)
+        local here = (eqSlot == slot)
+        local elsewhere = (eqSlot ~= nil and not here)
+        local style = UITheme.GetIdolStyle(entry.Idol)
+        items[#items + 1] = {
+            Name = entry.Name,
+            IconDef = entry.Def,
+            Equipped = here,
+            Badge = elsewhere and tostring(eqSlot + 1) or nil,
+            BadgeColor = PINK,
+            Kicker = (style.Label or "BOSS"):upper() .. " SKILL",
+            KickerColor = style.Color,
+            Desc = UITheme.CleanRichText(entry.Description),
+            Status = here and ("IN SLOT " .. (slot + 1)) or (elsewhere and ("SWAPS WITH SLOT " .. (eqSlot + 1)) or nil),
+            ActionLabel = here and "EQUIPPED" or (elsewhere and "SWAP" or "EQUIP"),
+            Sound = "PlaceSkill",
+            OnActivate = (not here) and function()
+                if Callbacks.EquipBossSkill then Callbacks.EquipBossSkill(slot, entry.Def) end
+            end or nil,
+        }
+    end
+end
+
+local function BuildItems(items)
+    local p2 = ProfileStore.GetP2()
+    local presets = (Config.Loadouts and Config.Loadouts.LoadoutPresets) or {}
+    for idx, lp in ipairs(presets) do
+        local active = (idx == p2.LoadoutPresetIndex) and not p2.CustomSkillsOverride
+        local skills = lp.MirrorPlayer1Skills and "Same as Player 1"
+            or (lp.BossAbilities and table.concat(lp.BossAbilities, ", ") or "-")
+        local firstDef = (lp.BossAbilities and lp.BossAbilities[1]) and CatalogService.FindBossAbility(lp.BossAbilities[1]) or nil
+        items[#items + 1] = {
+            Name = lp.Name or ("Build " .. idx),
+            IconDef = firstDef,
+            Equipped = active,
+            Kicker = "BUILD",
+            Desc = "Skills  " .. skills .. "\nDances  " .. (lp.Dances and table.concat(lp.Dances, ", ") or "-"),
+            Status = active and "USING THIS BUILD" or nil,
+            ActionLabel = active and "IN USE" or "USE BUILD",
+            Sound = "PlaceSkill",
+            OnActivate = (not active) and function()
+                if Callbacks.ApplySkillPreset then Callbacks.ApplySkillPreset(idx) end
+            end or nil,
+        }
+    end
+end
+
+local function DanceItems(items, cat)
+    local ordered = CatalogService.Ordered or {}
+    local slot = cat.Slot
+    for _, entry in ipairs(ordered.Dances or {}) do
+        local eqSlot = ProfileStore.FindP2DanceSlot(entry.Def)
+        local here = (eqSlot == slot)
+        local elsewhere = (eqSlot ~= nil and not here)
+        items[#items + 1] = {
+            Name = entry.Name,
+            IconDef = entry.Def,
+            Equipped = here,
+            Badge = elsewhere and DANCE_DIRS[eqSlot + 1]:sub(1, 1) or nil,
+            BadgeColor = PINK,
+            Kicker = "DANCE",
+            Desc = UITheme.CleanRichText(entry.Description),
+            Status = here and ("ON D-PAD " .. DANCE_DIRS[slot + 1]) or (elsewhere and ("SWAPS WITH D-PAD " .. DANCE_DIRS[eqSlot + 1]) or nil),
+            ActionLabel = here and "EQUIPPED" or (elsewhere and "SWAP" or "EQUIP"),
+            Sound = "PlaceDance",
+            OnActivate = (not here) and function()
+                if Callbacks.EquipDance then Callbacks.EquipDance(slot, entry.Def) end
+            end or nil,
+        }
+    end
+end
+
+local function UpgradeItems(items, cat)
+    local ordered = CatalogService.Ordered or {}
+    local p1, p2Ctrl = SessionManager.GetP1(), SessionManager.GetP2()
+    local style = UITheme.GetIdolStyle(cat.Idol)
+    for _, entry in ipairs((ordered.UpgradesByIdol and ordered.UpgradesByIdol[cat.Idol]) or {}) do
+        local on = PlayerStateIsolation.IsUpgradeEquippedOnP2(p1, p2Ctrl, entry.Def)
+        items[#items + 1] = {
+            Name = entry.Name,
+            IconDef = entry.Def,
+            Equipped = on,
+            Kicker = (style.Label or cat.Idol):upper() .. " UPGRADE",
+            KickerColor = style.Color,
+            Desc = UITheme.CleanRichText(entry.Description),
+            Status = on and "ACTIVE" or "INACTIVE",
+            StatusColor = on and YELLOW or MUTED,
+            ActionLabel = on and "TURN OFF" or "TURN ON",
+            Sound = on and "UpgradeOff" or "UpgradeOn",
+            OnActivate = function()
+                if Callbacks.ToggleUpgrade then Callbacks.ToggleUpgrade(entry.Def) end
+            end,
+        }
+    end
+    local allOn = PlayerStateIsolation.AreAllUpgradesEnabledOnP2()
+    State.Context = {
+        Label = allOn and "RESET ALL" or "UNLOCK ALL",
+        Fn = function()
+            if Callbacks.ToggleUnlockAllUpgrades then Callbacks.ToggleUnlockAllUpgrades(not allOn) end
+        end,
+    }
+end
+
+local function OptionItems(items)
+    local function Toggle(name, on, desc, fn)
+        items[#items + 1] = {
+            Name = name, Kind = "toggle", On = on, Value = on and "ON" or "OFF",
+            Kicker = "OPTION", Desc = desc, ActionLabel = "CHANGE", Sound = "Option",
+            OnStep = function() fn() end,
+        }
+    end
+    local function Cycle(name, value, desc, fn)
+        items[#items + 1] = {
+            Name = name, Kind = "cycle", Value = value,
+            Kicker = "OPTION", Desc = desc, ActionLabel = "CHANGE", Sound = "Option",
+            OnStep = fn,
+        }
+    end
+
+    local mode = ViewportController.CurrentScreenMode or 0
+    local modeNames = { [0] = "Split  (top / bottom)", [1] = "Split  (side by side)", [2] = "Shared camera" }
+    Cycle("Screen", modeNames[mode] or ViewportController.GetScreenModeLabel(),
+        "How the screen is shared. The Dive Bar always uses split screen.",
+        function(d) ViewportController.StepScreenMode(d) end)
+
+    Cycle("Field of view", ViewportController.GetFOVModeLabel(),
+        "Widen both players' cameras.",
+        function(d) ViewportController.StepFOVPreset(d) end)
+
+    Toggle("Shared camera framing", ViewportController.DynamicSharedCameraEnabled ~= false,
+        "In the shared camera, frame both players from above instead of following Player 1.",
+        function() ViewportController.ToggleDynamicSharedCamera() end)
+
+    local hudPct = math.floor(VanillaHUD.GetSharedScale() * 100 + 0.5)
+    Cycle("Player 2 HUD size", hudPct .. "%",
+        "Size of Player 2's health and fever in the shared camera.",
+        function(d)
+            VanillaHUD.StepSharedScale((d or 1) >= 0 and 0.08 or -0.08)
+            if Callbacks.SaveProfile then UObjectUtils.SafeCall("Menu.SaveHUDScale", Callbacks.SaveProfile) end
+        end)
+
+    local hudCfg = Config.HUD or {}
+    Toggle("Player rings", hudCfg.ShowSharedPlayerCircles ~= false,
+        "Cyan and pink rings under Player 1 and Player 2 in the shared camera.",
+        function()
+            if Config.HUD then
+                Config.HUD.ShowSharedPlayerCircles = not (Config.HUD.ShowSharedPlayerCircles ~= false)
+            end
+            if Callbacks.SaveProfile then UObjectUtils.SafeCall("Menu.SaveCircles", Callbacks.SaveProfile) end
+        end)
+
+    if not State.MatchMode then
+        Toggle("Keep Player 2 close", SessionManager.State.AutoLeashEnabled == true,
+            "Bring Player 2 back to Player 1 after falling far off screen in the shared camera.",
+            function() SessionManager.ToggleAutoLeash() end)
+
+        Cycle("Controllers", InputRouting.OffsetGamepad and "Keyboard + pad" or "Two pads",
+            "Keyboard + pad: Player 1 on keyboard and mouse, Player 2 on the first pad. Two pads: one each.",
+            function() InputRouting.ToggleGamepadOffset() end)
+
+        local expOn = CharacterApplier.IsExperimentalEnabled()
+        Toggle("Experimental", expOn,
+            "Unlocks boss and enemy characters and Player 2 highlight colours. They can look rough.",
+            function() if Callbacks.ToggleExperimental then Callbacks.ToggleExperimental() end end)
+
+        if expOn then
+            local tint = tostring(CharacterApplier.CurrentTintMode or "Off")
+            local tintNames = { Off = "Off", AccentOnly = "Accents", FullBody = "Full body" }
+            Cycle("Player 2 highlight", tintNames[tint] or tint,
+                "Outline Player 2 so the two players are easy to tell apart.",
+                function() if Callbacks.CycleTintMode then Callbacks.CycleTintMode() end end)
+            items[#items].RefreshDelay = true
+
+            local palettes = (Config.Characters and Config.Characters.TintColorPalettes) or {}
+            if #palettes > 0 then
+                local cur = tonumber(CharacterApplier.CurrentTintPaletteIdx) or 1
+                local pal = palettes[cur] or palettes[1]
+                Cycle("Highlight colour", tostring(pal and pal.Name or "-"),
+                    "Colour of Player 2's highlight.",
+                    function(d)
+                        local n = #palettes
+                        local nextIdx = ((cur - 1 + ((d or 1) >= 0 and 1 or -1)) % n) + 1
+                        if Callbacks.SetTintPalette then Callbacks.SetTintPalette(nextIdx) end
+                    end)
+            end
+        end
+    end
+
+    items[#items + 1] = {
+        Name = "Regroup with Player 1", Kind = "action", Kicker = "SESSION",
+        Desc = "Move Player 2 next to Player 1.", ActionLabel = "REGROUP", Sound = "Confirm",
+        OnActivate = function()
+            SessionManager.TeleportP2ToP1()
+            P2Menu.Close()
+        end,
+    }
+    items[#items + 1] = {
+        Name = "Leave co-op", Kind = "danger", Kicker = "SESSION",
+        Desc = "Disconnect Player 2 and go back to solo play. Player 2's look and loadout are saved.",
+        ActionLabel = "LEAVE", Sound = "Back",
+        OnActivate = function()
+            P2Menu.Close(true)
+            SessionManager.DespawnP2()
+        end,
+    }
+end
+
+local function PageSize()
+    local cat = State.Category
+    if not cat then return GRID_PAGE end
+    if cat.Layout == "grid" then return GRID_PAGE end
+    return cat.Tall and LIST_ROWS_TALL or LIST_ROWS
+end
+
+local function PageCount()
+    return math.max(1, math.ceil(#State.Items / PageSize()))
+end
+
+local function CurrentPage()
+    return math.max(1, math.ceil(math.max(1, State.Cursor) / PageSize()))
+end
+
+local function RebuildModel(selectEquipped)
+    if State.NeedCatalog ~= false then
+        CatalogService.Refresh()
+        State.NeedCatalog = false
+    end
+    if not TabAllowed(State.TabId) then State.TabId = "style" end
+
+    State.Strip = BuildStrip(State.TabId)
+    local ci = State.CatIndex[State.TabId] or 1
+    if ci < 1 or ci > #State.Strip then ci = 1 end
+    State.CatIndex[State.TabId] = ci
+    local cat = State.Strip[ci]
+    State.Category = cat
+    State.Context = nil
+
+    local items = {}
+    if cat then
+        if cat.Id == "character" then CharacterItems(items)
+        elseif cat.Id == "outfits" then OutfitItems(items)
+        elseif cat.Slot and State.TabId == "style" then CosmeticItems(items, cat)
+        elseif cat.Id == "builds" then BuildItems(items)
+        elseif State.TabId == "skills" then SkillItems(items, cat)
+        elseif State.TabId == "dances" then DanceItems(items, cat)
+        elseif cat.Idol then UpgradeItems(items, cat)
+        elseif cat.Id == "options" then OptionItems(items)
+        end
+    end
+    State.Items = items
+
+    if selectEquipped then
+        State.Cursor = 1
+        if cat and cat.Id ~= "options" then
+            for i, it in ipairs(items) do
+                if it.Equipped then State.Cursor = i; break end
+            end
+        end
+    end
+    if State.Cursor > #items then State.Cursor = #items end
+    if State.Cursor < 1 then State.Cursor = 1 end
+end
+
+-- ============================================================================
+-- WIDGET TREE
+-- ============================================================================
+
+local function ResetUI()
+    UI = {
+        Tabs = {}, StripSlots = {}, Tiles = {}, Rows = {}, Prompts = {},
+    }
+end
+ResetUI()
 
 function P2Menu.DestroyWidget()
     if UObjectUtils.IsValid(UI.Widget) then
         pcall(function() UI.Widget:RemoveFromParent() end)
     end
-    UI.Widget = nil
-    UI.ModalBorder = nil
-    UI.OwnerPC = nil
-    UI.World = nil
-    UI.PanelSlot = nil
-    UI.AttachedHost = nil
-    UI.NavBoxes, UI.NavButtons, UI.NavCards, UI.NavBars, UI.NavTexts = {}, {}, {}, {}, {}
-    UI.SlotButtons, UI.SlotCardBoxes, UI.SlotCards, UI.SlotHeaders, UI.SlotNames = {}, {}, {}, {}, {}
-    UI.SlotIconBoxes, UI.SlotIcons = {}, {}
-    UI.SubPillWraps, UI.SubPillButtons, UI.SubPillCards, UI.SubPillTexts = {}, {}, {}, {}
-    UI.RowBoxes, UI.RowButtons, UI.RowCards, UI.RowBars, UI.RowNames, UI.RowPillBgs, UI.RowPillTexts = {}, {}, {}, {}, {}, {}, {}
-    UI.RowIconBoxes, UI.RowIcons = {}, {}
-    UI.ScrollWrap, UI.ScrollThumbCard = nil, nil
-    UI.ScrollUpBtn, UI.ScrollUpCard, UI.ScrollUpIcon, UI.ScrollUpText = nil, nil, nil, nil
-    UI.ScrollDownBtn, UI.ScrollDownCard, UI.ScrollDownIcon, UI.ScrollDownText = nil, nil, nil, nil
-    UI.ScrollBeforeSlot, UI.ScrollThumbSlot, UI.ScrollAfterSlot = nil, nil, nil
-    UI.DetailIconBox, UI.DetailIcon, UI.LegendText = nil, nil, nil
-    PrevButtons = {}
+    ResetUI()
 end
 
--- ============================================================================
--- WIDGET TREE CONSTRUCTION (860x560 SPACIOUS OVERFLOW-FREE DESIGN)
--- ============================================================================
+local function UpdatePanelAnchors()
+    if not UObjectUtils.IsValid(UI.PanelSlot) then return end
+    local minX, minY, maxX, maxY
+    local dimA
+    if State.MatchMode then
+        minX, minY, maxX, maxY = 0.10, 0.08, 0.90, 0.92
+        dimA = 0.55
+    elseif ViewportController.IsSplitScreenActive() then
+        minX, minY, maxX, maxY = 0.02, 0.04, 0.98, 0.96
+        dimA = 0.30
+    else
+        -- Shared camera in the Dive Bar: keep the right side clear so Player 2 can see the outfit.
+        minX, minY, maxX, maxY = 0.02, 0.06, 0.64, 0.94
+        dimA = 0.0
+    end
+    pcall(function()
+        UI.PanelSlot:SetAnchors({ Minimum = { X = minX, Y = minY }, Maximum = { X = maxX, Y = maxY } })
+        UI.PanelSlot:SetOffsets({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
+    end)
+    if UObjectUtils.IsValid(UI.Dim) then
+        UITheme.SetFill(UI.Dim, { R = 0.0, G = 0.0, B = 0.0, A = dimA })
+    end
+end
 
 local function EnsureBuilt(ownerPC)
     local inGameplay, world = UObjectUtils.IsGameplayWorld()
@@ -284,1544 +611,624 @@ local function EnsureBuilt(ownerPC)
 
     P2Menu.DestroyWidget()
     local cls = UITheme.GetUMGClasses()
-    if not cls then return false end
+    if not (cls and UObjectUtils.IsValid(cls.Overlay) and UObjectUtils.IsValid(cls.Image)) then return false end
 
-    local ok, built = pcall(function()
+    local ok, err = pcall(function()
         local uw = cls.WBL:Create(world, cls.Widget, ownerPC)
-        if not (UObjectUtils.IsValid(uw) and UObjectUtils.IsValid(uw.WidgetTree)) then return false end
+        if not (UObjectUtils.IsValid(uw) and UObjectUtils.IsValid(uw.WidgetTree)) then error("widget create failed") end
         local wt = uw.WidgetTree
-        local root = StaticConstructObject(cls.Canvas, wt)
+
+        local function New(c) return StaticConstructObject(c, wt) end
+        local function Setup(slot, o)
+            if not (slot and o) then return slot end
+            if o.Fill then pcall(function() slot:SetSize({ Value = o.Fill, SizeRule = 1 }) end) end
+            if o.Pad then pcall(function() slot:SetPadding(o.Pad) end) end
+            if o.H then pcall(function() slot:SetHorizontalAlignment(o.H) end) end
+            if o.V then pcall(function() slot:SetVerticalAlignment(o.V) end) end
+            return slot
+        end
+        local function AddH(h, c, o) return Setup(h:AddChildToHorizontalBox(c), o) end
+        local function AddV(v, c, o) return Setup(v:AddChildToVerticalBox(c), o) end
+        local function AddO(ov, c, o) return Setup(ov:AddChildToOverlay(c), o or { H = 0, V = 0 }) end
+        local function P(l, t, r, b) return { Left = l, Top = t or l, Right = r or l, Bottom = b or t or l } end
+        local function Box(w, h)
+            local b = New(cls.SizeBox)
+            pcall(function()
+                if w then b:SetWidthOverride(w) end
+                if h then b:SetHeightOverride(h) end
+            end)
+            return b
+        end
+        local function Txt(str, size, font, color, justify)
+            return GameUI.Text(wt, cls, str, size, font, color, justify)
+        end
+
+        local root = New(cls.Canvas)
         wt.RootWidget = root
 
-        local designBox = StaticConstructObject(cls.SizeBox, wt)
+        local dim = GameUI.Plate(wt, cls, { R = 0, G = 0, B = 0, A = 0 })
+        local dimSlot = root:AddChildToCanvas(dim)
         pcall(function()
-            designBox:SetWidthOverride(860.0)
-            designBox:SetHeightOverride(560.0)
+            dimSlot:SetAnchors({ Minimum = { X = 0, Y = 0 }, Maximum = { X = 1, Y = 1 } })
+            dimSlot:SetOffsets({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
         end)
+        UI.Dim = dim
 
-        local canvasChild = designBox
-        if UObjectUtils.IsValid(cls.ScaleBox) then
-            local scaleBox = StaticConstructObject(cls.ScaleBox, wt)
-            pcall(function() scaleBox:SetStretch(2) end)          -- ScaleToFit
-            pcall(function() scaleBox:SetStretchDirection(0) end) -- Both
-            scaleBox:AddChild(designBox)
-            canvasChild = scaleBox
-        end
-
-        local modal = StaticConstructObject(cls.Border, wt)
-        UITheme.StyleDiscoFrame(modal, UITheme.Colors.PanelBackdrop, UITheme.Colors.MarqueePink, 2.5, 4.0)
-        modal:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
-        designBox:AddChild(modal)
-        UI.ModalBorder = modal
-
-        local panelSlot = root:AddChildToCanvas(canvasChild)
-        UI.PanelSlot = panelSlot
-        UpdatePanelAnchors()
+        local scaleBox = New(cls.ScaleBox)
+        pcall(function() scaleBox:SetStretch(2); scaleBox:SetStretchDirection(0) end)
+        local design = Box(DESIGN_W, DESIGN_H)
+        scaleBox:AddChild(design)
+        local panelSlot = root:AddChildToCanvas(scaleBox)
         pcall(function() panelSlot:SetZOrder(60) end)
+        UI.PanelSlot = panelSlot
 
-        local rootV = StaticConstructObject(cls.VBox, wt)
-        local halftoneTex = UITheme.GetNativeTexture("HalftoneBL")
-        if UObjectUtils.IsValid(cls.Overlay) and UObjectUtils.IsValid(cls.Image) and UObjectUtils.IsValid(halftoneTex) then
-            local modalOv = StaticConstructObject(cls.Overlay, wt)
-            modal:SetContent(modalOv)
+        -- Panel: ink card, halftone wash, then content.
+        local panel = New(cls.Overlay)
+        design:AddChild(panel)
+        UI.Panel = panel
 
-            local htImg = StaticConstructObject(cls.Image, wt)
-            pcall(function()
-                htImg:SetBrushFromTexture(halftoneTex, false)
-                htImg:SetColorAndOpacity({ R = 1.0, G = 0.16, B = 0.62, A = 0.07 })
-            end)
-            local htSlot = modalOv:AddChildToOverlay(htImg)
-            pcall(function() htSlot:SetHorizontalAlignment(0); htSlot:SetVerticalAlignment(0) end)
+        local card = GameUI.Plate(wt, cls, INK)
+        UITheme.StyleRoundedCard(card, INK, 2.0, { R = 1.0, G = 0.12, B = 0.56, A = 0.55 }, 1.5)
+        AddO(panel, card)
 
-            local rvSlot = modalOv:AddChildToOverlay(rootV)
-            pcall(function() rvSlot:SetHorizontalAlignment(0); rvSlot:SetVerticalAlignment(0) end)
-        else
-            modal:SetContent(rootV)
+        local htBox, htImg, htOk = GameUI.Image(wt, cls, "HalftoneBL", nil, nil, { R = 1.0, G = 0.16, B = 0.62, A = 0.09 })
+        if htOk then AddO(panel, htBox, { H = 1, V = 3 }) end
+        pcall(function() htBox:SetWidthOverride(520); htBox:SetHeightOverride(360) end)
+
+        local main = New(cls.VBox)
+        AddO(panel, main)
+
+        -- Top bar: P2 badge, tabs between bumper glyphs, pause tag.
+        local topBox = Box(nil, 54)
+        AddV(main, topBox)
+        local topOv = New(cls.Overlay)
+        topBox:AddChild(topOv)
+        AddO(topOv, GameUI.Plate(wt, cls, INK_BAND))
+        local topLine = Box(nil, 3)
+        topLine:AddChild(GameUI.Plate(wt, cls, PINK))
+        AddO(topOv, topLine, { H = 0, V = 3 })
+
+        local topH = New(cls.HBox)
+        AddO(topOv, topH, { H = 0, V = 2, Pad = P(18, 0, 18, 3) })
+
+        local badgeBox = Box(48, 32)
+        local badgeOv = New(cls.Overlay)
+        badgeBox:AddChild(badgeOv)
+        AddO(badgeOv, GameUI.Plate(wt, cls, PINK, -12.0))
+        local badgeTxt = Txt("P2", 18, F.Primary, WHITE, 1)
+        AddO(badgeOv, badgeTxt, { H = 2, V = 2 })
+        AddH(topH, badgeBox, { V = 2, Pad = P(0, 0, 18, 0) })
+
+        UI.TabPrev = GameUI.Prompt(wt, cls, 26)
+        AddH(topH, UI.TabPrev.Box, { V = 2, Pad = P(0, 0, 6, 0) })
+
+        for i, tab in ipairs(TABS) do
+            local tBox = Box(nil, 34)
+            local tOv = New(cls.Overlay)
+            tBox:AddChild(tOv)
+            local plate = GameUI.Plate(wt, cls, C.Transparent, -12.0)
+            AddO(tOv, plate)
+            local label = Txt(tab.Label, 17, F.Primary, MUTED, 1)
+            GameUI.SetLetterSpacing(label, 60)
+            AddO(tOv, label, { H = 2, V = 2, Pad = P(14, 0, 14, 0) })
+            AddH(topH, tBox, { V = 2, Pad = P(2, 0, 2, 0) })
+            UI.Tabs[i] = { Box = tBox, Plate = plate, Label = label }
         end
 
-        local stripBox = StaticConstructObject(cls.SizeBox, wt)
-        pcall(function() stripBox:SetHeightOverride(4.0) end)
-        local stripH = StaticConstructObject(cls.HBox, wt)
+        UI.TabNext = GameUI.Prompt(wt, cls, 26)
+        AddH(topH, UI.TabNext.Box, { V = 2, Pad = P(6, 0, 0, 0) })
+        GameUI.Spacer(wt, cls, topH, 1.0)
+        UI.PauseTag = Txt("GAME PAUSED", 13, F.Secondary, YELLOW, 2)
+        GameUI.SetLetterSpacing(UI.PauseTag, 80)
+        AddH(topH, UI.PauseTag, { V = 2 })
+
+        -- Category strip.
+        local stripBox = Box(nil, 84)
+        AddV(main, stripBox)
+        UI.StripBox = stripBox
+        local stripH = New(cls.HBox)
         stripBox:AddChild(stripH)
-        for _, col in ipairs({ UITheme.Colors.Magenta, UITheme.Colors.Gold, UITheme.Colors.Cyan }) do
-            local seg = StaticConstructObject(cls.Border, wt)
-            UITheme.SetFill(seg, col)
-            seg:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
-            local segS = stripH:AddChildToHorizontalBox(seg)
-            pcall(function() segS:SetSize({ Value = 1.0, SizeRule = 1 }) end)
+
+        UI.CatPrev = GameUI.Prompt(wt, cls, 26)
+        AddH(stripH, UI.CatPrev.Box, { V = 2, Pad = P(20, 0, 10, 14) })
+        for s = 1, MAX_STRIP do
+            local col = New(cls.VBox)
+            local sBox = Box(58, 50)
+            local sOv = New(cls.Overlay)
+            sBox:AddChild(sOv)
+            local plate = GameUI.Plate(wt, cls, PLATE, -10.0)
+            AddO(sOv, plate)
+            local iconBox, icon = GameUI.Image(wt, cls, nil, 32, 32)
+            AddO(sOv, iconBox, { H = 2, V = 2 })
+            local text = Txt("", 15, F.Primary, WHITE, 1)
+            AddO(sOv, text, { H = 2, V = 2 })
+            AddV(col, sBox, { H = 2 })
+            local cap = Txt("", 11, F.Secondary, MUTED, 1)
+            GameUI.SetLetterSpacing(cap, 40)
+            AddV(col, cap, { H = 2, Pad = P(0, 4, 0, 0) })
+            AddH(stripH, col, { V = 2, Pad = P(4, 0, 4, 0) })
+            UI.StripSlots[s] = { Col = col, Box = sBox, Plate = plate, IconBox = iconBox, Icon = icon, Text = text, Caption = cap }
         end
-        rootV:AddChildToVerticalBox(stripBox)
+        UI.CatNext = GameUI.Prompt(wt, cls, 26)
+        AddH(stripH, UI.CatNext.Box, { V = 2, Pad = P(10, 0, 0, 14) })
 
-        local splitH = StaticConstructObject(cls.HBox, wt)
-        local shSlot = rootV:AddChildToVerticalBox(splitH)
-        pcall(function() shSlot:SetSize({ Value = 1.0, SizeRule = 1 }) end)
+        -- Body: list/grid on the left, details on the right.
+        local bodyH = New(cls.HBox)
+        AddV(main, bodyH, { Fill = 1.0, Pad = P(20, 4, 20, 6) })
+        UI.Body = bodyH
 
-        -- Left Navigation Rail
-        local railWrap = StaticConstructObject(cls.SizeBox, wt)
-        pcall(function() railWrap:SetWidthOverride(184.0) end)
-        splitH:AddChildToHorizontalBox(railWrap)
+        local leftV = New(cls.VBox)
+        AddH(bodyH, leftV, { Fill = 1.0 })
 
-        local rail = StaticConstructObject(cls.Border, wt)
-        UITheme.StyleDiscoFrame(rail, UITheme.Colors.RailBackdrop, UITheme.Colors.HairlineSubtle, 1.0, 3.0)
-        rail:SetPadding({ Left = 11, Top = 12, Right = 11, Bottom = 10 })
-        railWrap:AddChild(rail)
+        local hdrH = New(cls.HBox)
+        AddV(leftV, hdrH, { Pad = P(0, 0, 0, 8) })
+        UI.Title = Txt("", 24, F.Primary, WHITE)
+        GameUI.SetLetterSpacing(UI.Title, 30)
+        AddH(hdrH, UI.Title, { Fill = 1.0, V = 2 })
+        local pgPrevBox, pgPrev = GameUI.Image(wt, cls, "ArrowLeft", 16, 16)
+        AddH(hdrH, pgPrevBox, { V = 2, Pad = P(0, 0, 6, 0) })
+        UI.PageText = Txt("", 14, F.Secondary, MUTED, 1)
+        AddH(hdrH, UI.PageText, { V = 2 })
+        local pgNextBox, pgNext = GameUI.Image(wt, cls, "ArrowRight", 16, 16)
+        AddH(hdrH, pgNextBox, { V = 2, Pad = P(6, 0, 0, 0) })
+        UI.PagePrev, UI.PageNext = pgPrev, pgNext
+        UI.PagePrevBox, UI.PageNextBox = pgPrevBox, pgNextBox
 
-        local railV = StaticConstructObject(cls.VBox, wt)
-        rail:SetContent(railV)
+        local contentOv = New(cls.Overlay)
+        AddV(leftV, contentOv, { Fill = 1.0 })
+        UI.Content = contentOv
 
-        local brandHdrH = StaticConstructObject(cls.HBox, wt)
-        UITheme.ApplyNativeSkew(brandHdrH, -6.0)
-        local bhSlot = railV:AddChildToVerticalBox(brandHdrH)
-        pcall(function() bhSlot:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 1 }) end)
+        -- Grid (5x3 tiles).
+        local gridV = New(cls.VBox)
+        AddO(contentOv, gridV, { H = 1, V = 1 })
+        UI.Grid = gridV
+        for r = 1, GRID_ROWS do
+            local rowH = New(cls.HBox)
+            AddV(gridV, rowH, { Pad = P(0, 0, 0, (r < GRID_ROWS) and 10 or 0) })
+            for c = 1, GRID_COLS do
+                local idx = (r - 1) * GRID_COLS + c
+                local tBox = Box(108, 94)
+                local tOv = New(cls.Overlay)
+                tBox:AddChild(tOv)
 
-        local shardTex = UITheme.GetNativeTexture("Shard")
-        if UObjectUtils.IsValid(shardTex) and UObjectUtils.IsValid(cls.Image) then
-            local shBox = StaticConstructObject(cls.SizeBox, wt)
-            pcall(function() shBox:SetWidthOverride(13.0); shBox:SetHeightOverride(13.0) end)
-            local shImg = StaticConstructObject(cls.Image, wt)
-            pcall(function() shImg:SetBrushFromTexture(shardTex, false); shImg:SetColorAndOpacity(UITheme.Colors.Magenta) end)
-            shBox:AddChild(shImg)
-            local shS = brandHdrH:AddChildToHorizontalBox(shBox)
-            pcall(function() shS:SetVerticalAlignment(2); shS:SetPadding({ Left = 0, Top = 0, Right = 5, Bottom = 0 }) end)
-        end
+                local bgPlate = GameUI.Plate(wt, cls, PLATE)
+                AddO(tOv, bgPlate)
+                local bgBox, bgImg, bgOk = GameUI.Image(wt, cls, "ItemBox")
+                AddO(tOv, bgBox)
+                if bgOk then GameUI.Show(bgPlate, false) end
 
-        local brandTxt = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(brandTxt, 13, UITheme.Fonts.Primary, UITheme.Colors.Gold, false)
-        UITheme.SetText(brandTxt, "PLAYER 2")
-        local btS1 = brandHdrH:AddChildToHorizontalBox(brandTxt)
-        pcall(function() btS1:SetVerticalAlignment(2) end)
+                local spikesBox, spikes = GameUI.Image(wt, cls, "ItemBoxSpikes")
+                AddO(tOv, spikesBox)
+                GameUI.Show(spikesBox, false)
 
-        local brandTxt2 = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(brandTxt2, 13, UITheme.Fonts.Primary, UITheme.Colors.TextPrimary, false)
-        UITheme.SetText(brandTxt2, "MENU")
-        UITheme.ApplyNativeSkew(brandTxt2, -6.0)
-        local btS2 = railV:AddChildToVerticalBox(brandTxt2)
-        pcall(function() btS2:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 2 }) end)
+                local iconBox, icon = GameUI.Image(wt, cls, nil, 62, 62)
+                AddO(tOv, iconBox, { H = 2, V = 2 })
+                local name = Txt("", 13, F.Secondary, WHITE, 1)
+                pcall(function() name:SetAutoWrapText(true) end)
+                AddO(tOv, name, { H = 0, V = 2, Pad = P(8, 4, 8, 4) })
 
-        local subBrand = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(subBrand, 8, UITheme.Fonts.Secondary, UITheme.Colors.Magenta, false)
-        UITheme.SetText(subBrand, "DEAD AS DISCO CO-OP")
-        local sbS = railV:AddChildToVerticalBox(subBrand)
-        pcall(function() sbS:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 8 }) end)
+                local checkBox, check = GameUI.Image(wt, cls, "CosCheck", 24, 24)
+                AddO(tOv, checkBox, { H = 3, V = 1, Pad = P(0, 4, 4, 0) })
 
-        local railDiv = UITheme.MakeDivider(wt, cls)
-        local rdS = railV:AddChildToVerticalBox(railDiv)
-        pcall(function() rdS:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 8 }) end)
+                local badgeB = Box(22, 22)
+                local badgeO = New(cls.Overlay)
+                badgeB:AddChild(badgeO)
+                local badgePlate = GameUI.Plate(wt, cls, PINK, -10.0)
+                AddO(badgeO, badgePlate)
+                local badgeT = Txt("", 12, F.Primary, WHITE, 1)
+                AddO(badgeO, badgeT, { H = 2, V = 2 })
+                AddO(tOv, badgeB, { H = 1, V = 3, Pad = P(5, 0, 0, 5) })
 
-        local navListV = StaticConstructObject(cls.VBox, wt)
-        local nlS = railV:AddChildToVerticalBox(navListV)
-        pcall(function() nlS:SetSize({ Value = 1.0, SizeRule = 1 }) end)
+                local outline = New(cls.Border)
+                UITheme.StyleRoundedCard(outline, C.Transparent, 2.0, WHITE, 2.0)
+                AddO(tOv, outline)
 
-        for i, tDef in ipairs(TAB_DEFS) do
-            local nBox = StaticConstructObject(cls.SizeBox, wt)
-            pcall(function() nBox:SetHeightOverride(35.0) end)
+                local flash = GameUI.Plate(wt, cls, { R = 1, G = 1, B = 1, A = 0.0 })
+                AddO(tOv, flash)
 
-            local nBtn, nCard = UITheme.MakeCleanButtonCard(
-                wt, cls, UITheme.Colors.Transparent, 3.0, UITheme.Colors.Transparent, 0.0, 6, 4, 8, 4
-            )
-            nBox:AddChild(nBtn)
-
-            local nH = StaticConstructObject(cls.HBox, wt)
-            nCard:SetContent(nH)
-
-            local barBox, bar = UITheme.MakeAccentBar(wt, cls, 3.5, UITheme.Colors.Transparent)
-            local bS = nH:AddChildToHorizontalBox(barBox)
-            pcall(function() bS:SetPadding({ Left = 0, Top = 2, Right = 7, Bottom = 2 }) end)
-
-            local tabTex = tDef.IconKey and UITheme.GetNativeTexture(tDef.IconKey) or nil
-            if UObjectUtils.IsValid(tabTex) and UObjectUtils.IsValid(cls.Image) then
-                local tiBox = StaticConstructObject(cls.SizeBox, wt)
-                pcall(function() tiBox:SetWidthOverride(16.0); tiBox:SetHeightOverride(16.0) end)
-                local tiImg = StaticConstructObject(cls.Image, wt)
-                pcall(function() tiImg:SetBrushFromTexture(tabTex, false); tiImg:SetColorAndOpacity(tDef.Accent or UITheme.Colors.TextSecondary) end)
-                tiBox:AddChild(tiImg)
-                local tiS = nH:AddChildToHorizontalBox(tiBox)
-                pcall(function() tiS:SetVerticalAlignment(2); tiS:SetPadding({ Left = 0, Top = 0, Right = 6, Bottom = 0 }) end)
+                AddH(rowH, tBox, { Pad = P(0, 0, (c < GRID_COLS) and 10 or 0, 0) })
+                UI.Tiles[idx] = {
+                    Box = tBox, BgPlate = bgPlate, BgBox = bgBox, BgImg = bgImg, BgOk = bgOk,
+                    SpikesBox = spikesBox, Spikes = spikes, IconBox = iconBox, Icon = icon, Name = name,
+                    CheckBox = checkBox, Check = check, BadgeBox = badgeB, BadgePlate = badgePlate, BadgeText = badgeT,
+                    Outline = outline, Flash = flash,
+                }
             end
-
-            local nTxt = StaticConstructObject(cls.Text, wt)
-            UITheme.StyleText(nTxt, 10, UITheme.Fonts.Secondary, UITheme.Colors.TextSecondary, false)
-            UITheme.SetText(nTxt, tDef.Label)
-            local tS = nH:AddChildToHorizontalBox(nTxt)
-            pcall(function() tS:SetSize({ Value = 1.0, SizeRule = 1 }); tS:SetVerticalAlignment(2) end)
-
-            local vSlot = navListV:AddChildToVerticalBox(nBox)
-            pcall(function() vSlot:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 4 }) end)
-
-            UI.NavBoxes[i] = nBox
-            UI.NavButtons[i] = nBtn
-            UI.NavCards[i] = nCard
-            UI.NavBars[i] = bar
-            UI.NavTexts[i] = nTxt
         end
 
-        local lbCue = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(lbCue, 8, UITheme.Fonts.Secondary, UITheme.Colors.TextMuted, false, 1)
-        UITheme.SetText(lbCue, "LB / RB  TABS")
-        local lbS = railV:AddChildToVerticalBox(lbCue)
-        pcall(function() lbS:SetPadding({ Left = 0, Top = 4, Right = 0, Bottom = 5 }) end)
+        -- List rows.
+        local listV = New(cls.VBox)
+        AddO(contentOv, listV, { H = 0, V = 1 })
+        UI.List = listV
+        for r = 1, LIST_ROWS_TALL do
+            local rBox = Box(nil, 34)
+            local rOv = New(cls.Overlay)
+            rBox:AddChild(rOv)
+            local plate = GameUI.Plate(wt, cls, PLATE_SOFT)
+            AddO(rOv, plate)
+            local rH = New(cls.HBox)
+            AddO(rOv, rH, { H = 0, V = 2 })
 
-        local isoPill, isoTxt = UITheme.MakePillBadge(wt, cls, "PAUSED | MATCH", UITheme.Colors.GoldSoft, UITheme.Colors.Gold, 8)
-        railV:AddChildToVerticalBox(isoPill)
-        pcall(function() isoPill:SetVisibility(1) end) -- Hidden unless in-match paused mode
-        UI.IsoPill = isoPill
-        UI.IsoText = isoTxt
+            local barBox = Box(5, nil)
+            local bar = GameUI.Plate(wt, cls, C.Transparent)
+            barBox:AddChild(bar)
+            AddH(rH, barBox, { V = 0, Pad = P(0, 0, 12, 0) })
 
-        -- Right Workspace
-        local workPad = StaticConstructObject(cls.Border, wt)
-        UITheme.SetFill(workPad, UITheme.Colors.Transparent)
-        workPad:SetPadding({ Left = 14, Top = 10, Right = 14, Bottom = 10 })
-        local workSlot = splitH:AddChildToHorizontalBox(workPad)
-        pcall(function() workSlot:SetSize({ Value = 1.0, SizeRule = 1 }) end)
+            local iconBox, icon = GameUI.Image(wt, cls, nil, 26, 26)
+            AddH(rH, iconBox, { V = 2, Pad = P(0, 0, 10, 0) })
 
-        local workV = StaticConstructObject(cls.VBox, wt)
-        workPad:SetContent(workV)
+            local name = Txt("", 16, F.Secondary, WHITE)
+            GameUI.Ellipsize(name)
+            AddH(rH, name, { Fill = 1.0, V = 2 })
 
-        -- Header
-        local hdrBox = StaticConstructObject(cls.SizeBox, wt)
-        pcall(function() hdrBox:SetHeightOverride(26.0) end)
-        local hdrSlot = workV:AddChildToVerticalBox(hdrBox)
-        pcall(function() hdrSlot:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 5 }) end)
+            local badgeB = Box(nil, 20)
+            local badgeO = New(cls.Overlay)
+            badgeB:AddChild(badgeO)
+            local badgePlate = GameUI.Plate(wt, cls, PINK, -10.0)
+            AddO(badgeO, badgePlate)
+            local badgeT = Txt("", 11, F.Primary, WHITE, 1)
+            AddO(badgeO, badgeT, { H = 2, V = 2, Pad = P(7, 0, 7, 0) })
+            AddH(rH, badgeB, { V = 2, Pad = P(8, 0, 4, 0) })
 
-        local hdrH = StaticConstructObject(cls.HBox, wt)
-        hdrBox:AddChild(hdrH)
+            local leftBox, left = GameUI.Image(wt, cls, "ArrowLeft", 14, 14)
+            AddH(rH, leftBox, { V = 2, Pad = P(8, 0, 8, 0) })
+            local value = Txt("", 16, F.Secondary, YELLOW, 1)
+            AddH(rH, value, { V = 2 })
+            local rightBox, right = GameUI.Image(wt, cls, "ArrowRight", 14, 14)
+            AddH(rH, rightBox, { V = 2, Pad = P(8, 0, 0, 0) })
 
-        local secTitle = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(secTitle, 14, UITheme.Fonts.Primary, UITheme.Colors.Gold, false)
-        UITheme.ApplyNativeSkew(secTitle, -5.0)
-        UITheme.SetText(secTitle, "CHARACTERS")
-        local stS = hdrH:AddChildToHorizontalBox(secTitle)
-        pcall(function() stS:SetSize({ Value = 1.0, SizeRule = 1 }); stS:SetVerticalAlignment(2) end)
-        UI.SectionTitle = secTitle
+            local checkBox, check = GameUI.Image(wt, cls, "CosCheck", 22, 22)
+            AddH(rH, checkBox, { V = 2, Pad = P(10, 0, 12, 0) })
 
-        local cntTxt = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(cntTxt, 9, UITheme.Fonts.Secondary, UITheme.Colors.TextMuted, false)
-        UITheme.SetText(cntTxt, "1 / 1")
-        local cnS = hdrH:AddChildToHorizontalBox(cntTxt)
-        pcall(function() cnS:SetVerticalAlignment(2); cnS:SetPadding({ Left = 0, Top = 0, Right = 10, Bottom = 0 }) end)
-        UI.CountText = cntTxt
-
-        local closeBtn, closeCard = UITheme.MakeCleanButtonCard(
-            wt, cls, UITheme.Colors.SurfaceCard, 3.0, UITheme.Colors.HairlineSubtle, 1.0, 9, 3, 9, 3
-        )
-        local closeTxt = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(closeTxt, 8, UITheme.Fonts.Secondary, UITheme.Colors.TextSecondary, false)
-        UITheme.SetText(closeTxt, "B  CLOSE")
-        closeCard:SetContent(closeTxt)
-        local clS = hdrH:AddChildToHorizontalBox(closeBtn)
-        pcall(function() clS:SetVerticalAlignment(2) end)
-        UI.CloseBtn = closeBtn
-
-        -- Visual 4-Direction Equip Diamond (Tabs 2 & 3)
-        local sgBox = StaticConstructObject(cls.SizeBox, wt)
-        pcall(function() sgBox:SetHeightOverride(108.0) end)
-        local sgSlot = workV:AddChildToVerticalBox(sgBox)
-        pcall(function() sgSlot:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 5 }) end)
-        UI.SlotGridWrap = sgBox
-
-        local diamondV = StaticConstructObject(cls.VBox, wt)
-        sgBox:AddChild(diamondV)
-
-        local function BuildDiamondNode(nodeIdx)
-            local nBtn, nCard = UITheme.MakeCleanButtonCard(
-                wt, cls, UITheme.Colors.SurfaceCard, 2.0, UITheme.Colors.HairlineSubtle, 1.0, 7, 2, 7, 2
-            )
-            local nH = StaticConstructObject(cls.HBox, wt)
-            nCard:SetContent(nH)
-
-            local iconBox, iconImg = nil, nil
-            if UObjectUtils.IsValid(cls.Image) then
-                iconBox = StaticConstructObject(cls.SizeBox, wt)
-                pcall(function() iconBox:SetWidthOverride(20.0); iconBox:SetHeightOverride(20.0) end)
-                iconImg = StaticConstructObject(cls.Image, wt)
-                iconBox:AddChild(iconImg)
-                pcall(function() iconBox:SetVisibility(1) end)
-                local iS = nH:AddChildToHorizontalBox(iconBox)
-                pcall(function() iS:SetVerticalAlignment(2); iS:SetPadding({ Left = 0, Top = 0, Right = 5, Bottom = 0 }) end)
-            end
-
-            local txtV = StaticConstructObject(cls.VBox, wt)
-            local tvS = nH:AddChildToHorizontalBox(txtV)
-            pcall(function() tvS:SetSize({ Value = 1.0, SizeRule = 1 }); tvS:SetVerticalAlignment(2) end)
-
-            local sHdr = StaticConstructObject(cls.Text, wt)
-            UITheme.StyleText(sHdr, 7, UITheme.Fonts.Secondary, UITheme.Colors.TextMuted, false)
-            txtV:AddChildToVerticalBox(sHdr)
-
-            local sName = StaticConstructObject(cls.Text, wt)
-            UITheme.StyleText(sName, 8, UITheme.Fonts.Body, UITheme.Colors.TextPrimary, false)
-            txtV:AddChildToVerticalBox(sName)
-
-            UI.SlotButtons[nodeIdx] = nBtn
-            UI.SlotCardBoxes[nodeIdx] = nBtn
-            UI.SlotCards[nodeIdx] = nCard
-            UI.SlotHeaders[nodeIdx] = sHdr
-            UI.SlotNames[nodeIdx] = sName
-            UI.SlotIconBoxes[nodeIdx] = iconBox
-            UI.SlotIcons[nodeIdx] = iconImg
-            return nBtn
+            AddV(listV, rBox, { Pad = P(0, 0, 0, 4) })
+            UI.Rows[r] = {
+                Box = rBox, Plate = plate, Bar = bar, IconBox = iconBox, Icon = icon, Name = name,
+                BadgeBox = badgeB, BadgePlate = badgePlate, BadgeText = badgeT,
+                LeftBox = leftBox, Value = value, RightBox = rightBox, CheckBox = checkBox,
+            }
         end
 
-        local function AddSpacer(hbox, weight)
-            local sp = StaticConstructObject(cls.Border, wt)
-            UITheme.SetFill(sp, UITheme.Colors.Transparent)
-            sp:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
-            local spS = hbox:AddChildToHorizontalBox(sp)
-            pcall(function() spS:SetSize({ Value = weight or 0.5, SizeRule = 1 }) end)
+        local emptyTxt = Txt("", 15, F.Body, MUTED, 1)
+        AddO(contentOv, emptyTxt, { H = 2, V = 2 })
+        UI.Empty = emptyTxt
+
+        -- Details panel.
+        local detBox = Box(300, nil)
+        AddH(bodyH, detBox, { V = 0, Pad = P(18, 0, 0, 0) })
+        UI.DetailsBox = detBox
+        local detOv = New(cls.Overlay)
+        detBox:AddChild(detOv)
+        pcall(function() detOv:SetClipping(1) end)
+        local detCard = GameUI.Plate(wt, cls, PLATE_SOFT)
+        AddO(detOv, detCard)
+        local edgeBox = Box(4, nil)
+        edgeBox:AddChild(GameUI.Plate(wt, cls, PINK))
+        AddO(detOv, edgeBox, { H = 1, V = 0 })
+
+        local detV = New(cls.VBox)
+        AddO(detOv, detV, { H = 0, V = 0, Pad = P(18, 14, 14, 12) })
+        UI.Kicker = Txt("", 12, F.Secondary, PINK)
+        GameUI.SetLetterSpacing(UI.Kicker, 90)
+        AddV(detV, UI.Kicker, { Pad = P(0, 0, 0, 4) })
+        UI.DName = Txt("", 21, F.Primary, WHITE)
+        pcall(function() UI.DName:SetAutoWrapText(true) end)
+        AddV(detV, UI.DName, { Pad = P(0, 0, 0, 10) })
+        local dIconBox, dIcon = GameUI.Image(wt, cls, nil, 88, 88)
+        AddV(detV, dIconBox, { H = 1, Pad = P(0, 0, 0, 10) })
+        UI.DIconBox, UI.DIcon = dIconBox, dIcon
+        UI.DDesc = Txt("", 13, F.Body, { R = 0.92, G = 0.90, B = 0.96, A = 0.88 })
+        pcall(function() UI.DDesc:SetAutoWrapText(true) end)
+        AddV(detV, UI.DDesc, { Fill = 1.0 })
+        local stH = New(cls.HBox)
+        AddV(detV, stH, { Pad = P(0, 10, 0, 0) })
+        local stCheckBox = GameUI.Image(wt, cls, "CosCheck", 18, 18)
+        AddH(stH, stCheckBox, { V = 2, Pad = P(0, 0, 6, 0) })
+        UI.DStatusCheck = stCheckBox
+        UI.DStatus = Txt("", 13, F.Secondary, YELLOW)
+        GameUI.SetLetterSpacing(UI.DStatus, 50)
+        AddH(stH, UI.DStatus, { V = 2, Fill = 1.0 })
+
+        -- Footer prompts.
+        local footBox = Box(nil, 46)
+        AddV(main, footBox)
+        local footOv = New(cls.Overlay)
+        footBox:AddChild(footOv)
+        AddO(footOv, GameUI.Plate(wt, cls, INK_BAND))
+        local footH = New(cls.HBox)
+        AddO(footOv, footH, { H = 0, V = 2, Pad = P(20, 0, 20, 0) })
+        for _, id in ipairs({ "Confirm", "Context", "Rotate" }) do
+            local p = GameUI.Prompt(wt, cls, 26)
+            AddH(footH, p.Box, { V = 2, Pad = P(0, 0, 26, 0) })
+            UI.Prompts[id] = p
         end
-
-        local rowTop = StaticConstructObject(cls.HBox, wt)
-        local rtS = diamondV:AddChildToVerticalBox(rowTop)
-        pcall(function() rtS:SetSize({ Value = 1.0, SizeRule = 1 }); rtS:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 2 }) end)
-        AddSpacer(rowTop, 0.55)
-        local topNode = BuildDiamondNode(1)
-        local tnS = rowTop:AddChildToHorizontalBox(topNode)
-        pcall(function() tnS:SetSize({ Value = 1.30, SizeRule = 1 }) end)
-        AddSpacer(rowTop, 0.55)
-
-        local rowMid = StaticConstructObject(cls.HBox, wt)
-        local rmS = diamondV:AddChildToVerticalBox(rowMid)
-        pcall(function() rmS:SetSize({ Value = 1.0, SizeRule = 1 }); rmS:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 2 }) end)
-        local leftNode = BuildDiamondNode(4)
-        local lnS = rowMid:AddChildToHorizontalBox(leftNode)
-        pcall(function() lnS:SetSize({ Value = 1.15, SizeRule = 1 }); lnS:SetPadding({ Left = 0, Top = 0, Right = 3, Bottom = 0 }) end)
-        local hubNode = BuildDiamondNode(5)
-        local hnS = rowMid:AddChildToHorizontalBox(hubNode)
-        pcall(function() hnS:SetSize({ Value = 0.85, SizeRule = 1 }); hnS:SetPadding({ Left = 2, Top = 0, Right = 2, Bottom = 0 }) end)
-        local rightNode = BuildDiamondNode(2)
-        local rnSlot = rowMid:AddChildToHorizontalBox(rightNode)
-        pcall(function() rnSlot:SetSize({ Value = 1.15, SizeRule = 1 }); rnSlot:SetPadding({ Left = 3, Top = 0, Right = 0, Bottom = 0 }) end)
-
-        local rowBot = StaticConstructObject(cls.HBox, wt)
-        local rbSlot = diamondV:AddChildToVerticalBox(rowBot)
-        pcall(function() rbSlot:SetSize({ Value = 1.0, SizeRule = 1 }) end)
-        AddSpacer(rowBot, 0.55)
-        local botNode = BuildDiamondNode(3)
-        local bnS = rowBot:AddChildToHorizontalBox(botNode)
-        pcall(function() bnS:SetSize({ Value = 1.30, SizeRule = 1 }) end)
-        AddSpacer(rowBot, 0.55)
-
-        -- Sub-Category Pill Strip (Tabs 1, 4, 5)
-        local fBox = StaticConstructObject(cls.SizeBox, wt)
-        pcall(function() fBox:SetHeightOverride(30.0) end)
-        local fSlot = workV:AddChildToVerticalBox(fBox)
-        pcall(function() fSlot:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 5 }) end)
-        UI.FilterBarWrap = fBox
-
-        local filterCard = StaticConstructObject(cls.Border, wt)
-        UITheme.StyleDiscoFrame(filterCard, UITheme.Colors.SurfaceCard, UITheme.Colors.HairlineSubtle, 1.0, 3.0)
-        filterCard:SetPadding({ Left = 4, Top = 3, Right = 4, Bottom = 3 })
-        fBox:AddChild(filterCard)
-
-        local filtH = StaticConstructObject(cls.HBox, wt)
-        filterCard:SetContent(filtH)
-
-        local prevBtn, prevCard = UITheme.MakeCleanButtonCard(
-            wt, cls, UITheme.Colors.SurfaceRaised, 3.0, UITheme.Colors.HairlineSubtle, 0.8, 6, 2, 6, 2
-        )
-        local prevTxt = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(prevTxt, 7, UITheme.Fonts.Secondary, UITheme.Colors.Cyan, false)
-        UITheme.SetText(prevTxt, "LT")
-        prevCard:SetContent(prevTxt)
-        local prS = filtH:AddChildToHorizontalBox(prevBtn)
-        pcall(function() prS:SetVerticalAlignment(2); prS:SetPadding({ Left = 0, Top = 0, Right = 4, Bottom = 0 }) end)
-        UI.SubPrevBtn = prevBtn
-        UI.SubPrevText = prevTxt
-
-        for p = 1, MAX_SUB_PILLS do
-            local pBtn, pCard = UITheme.MakeCleanButtonCard(
-                wt, cls, UITheme.Colors.Transparent, 3.0, UITheme.Colors.Transparent, 1.0, 4, 2, 4, 2
-            )
-            local pTxt = StaticConstructObject(cls.Text, wt)
-            UITheme.StyleText(pTxt, 8, UITheme.Fonts.Secondary, UITheme.Colors.TextSecondary, false, 1)
-            UITheme.SetText(pTxt, "")
-            pCard:SetContent(pTxt)
-
-            local pSlot = filtH:AddChildToHorizontalBox(pBtn)
-            pcall(function()
-                pSlot:SetSize({ Value = 1.0, SizeRule = 1 })
-                pSlot:SetVerticalAlignment(2)
-                pSlot:SetPadding({ Left = 1.5, Top = 0, Right = 1.5, Bottom = 0 })
-            end)
-
-            UI.SubPillWraps[p] = pBtn
-            UI.SubPillButtons[p] = pBtn
-            UI.SubPillCards[p] = pCard
-            UI.SubPillTexts[p] = pTxt
-        end
-
-        local nextBtn, nextCard = UITheme.MakeCleanButtonCard(
-            wt, cls, UITheme.Colors.SurfaceRaised, 3.0, UITheme.Colors.HairlineSubtle, 0.8, 6, 2, 6, 2
-        )
-        local nextTxt = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(nextTxt, 7, UITheme.Fonts.Secondary, UITheme.Colors.Cyan, false)
-        UITheme.SetText(nextTxt, "RT")
-        nextCard:SetContent(nextTxt)
-        local nxS = filtH:AddChildToHorizontalBox(nextBtn)
-        pcall(function() nxS:SetVerticalAlignment(2); nxS:SetPadding({ Left = 4, Top = 0, Right = 0, Bottom = 0 }) end)
-        UI.SubNextBtn = nextBtn
-        UI.SubNextText = nextTxt
-
-        -- Item List Cards + Vertical Scrollbar Rail with Up / Down Arrows
-        local listRowH = StaticConstructObject(cls.HBox, wt)
-        local listRowSlot = workV:AddChildToVerticalBox(listRowH)
-        pcall(function() listRowSlot:SetSize({ Value = 1.0, SizeRule = 1 }); listRowSlot:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 5 }) end)
-
-        local listV = StaticConstructObject(cls.VBox, wt)
-        local listSlot = listRowH:AddChildToHorizontalBox(listV)
-        pcall(function() listSlot:SetSize({ Value = 1.0, SizeRule = 1 }); listSlot:SetVerticalAlignment(0) end)
-
-        for r = 1, VISIBLE_ROWS do
-            local rBox = StaticConstructObject(cls.SizeBox, wt)
-            pcall(function() rBox:SetHeightOverride(33.0) end)
-
-            local rBtn, rCard = UITheme.MakeCleanButtonCard(
-                wt, cls, UITheme.Colors.SurfaceCard, 3.0, UITheme.Colors.HairlineSubtle, 1.0, 9, 3, 10, 3
-            )
-            rBox:AddChild(rBtn)
-
-            local rH = StaticConstructObject(cls.HBox, wt)
-            rCard:SetContent(rH)
-
-            local barBox, rBar = UITheme.MakeAccentBar(wt, cls, 3.5, UITheme.Colors.Transparent)
-            local rbS = rH:AddChildToHorizontalBox(barBox)
-            pcall(function() rbS:SetPadding({ Left = 0, Top = 2, Right = 8, Bottom = 2 }) end)
-
-            local rIconBox, rIcon = nil, nil
-            if UObjectUtils.IsValid(cls.Image) then
-                rIconBox = StaticConstructObject(cls.SizeBox, wt)
-                pcall(function() rIconBox:SetWidthOverride(22.0); rIconBox:SetHeightOverride(22.0) end)
-                rIcon = StaticConstructObject(cls.Image, wt)
-                rIconBox:AddChild(rIcon)
-                pcall(function() rIconBox:SetVisibility(1) end)
-                local riS = rH:AddChildToHorizontalBox(rIconBox)
-                pcall(function() riS:SetVerticalAlignment(2); riS:SetPadding({ Left = 0, Top = 0, Right = 8, Bottom = 0 }) end)
-            end
-
-            local rName = StaticConstructObject(cls.Text, wt)
-            UITheme.StyleText(rName, 10, UITheme.Fonts.Body, UITheme.Colors.TextPrimary, false)
-            local rnS = rH:AddChildToHorizontalBox(rName)
-            pcall(function() rnS:SetSize({ Value = 1.0, SizeRule = 1 }); rnS:SetVerticalAlignment(2) end)
-
-            local pillBg, pillTxt = UITheme.MakePillBadge(wt, cls, "", UITheme.Colors.Transparent, UITheme.Colors.TextMuted, 8)
-            local pS = rH:AddChildToHorizontalBox(pillBg)
-            pcall(function() pS:SetVerticalAlignment(2) end)
-
-            local rvS = listV:AddChildToVerticalBox(rBox)
-            pcall(function() rvS:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = (r < VISIBLE_ROWS) and 3 or 0 }) end)
-
-            UI.RowBoxes[r] = rBox
-            UI.RowButtons[r] = rBtn
-            UI.RowCards[r] = rCard
-            UI.RowBars[r] = rBar
-            UI.RowIconBoxes[r] = rIconBox
-            UI.RowIcons[r] = rIcon
-            UI.RowNames[r] = rName
-            UI.RowPillBgs[r] = pillBg
-            UI.RowPillTexts[r] = pillTxt
-        end
-
-        -- Vertical Scrollbar Column with Up / Down Arrows
-        local vScrollWrap = StaticConstructObject(cls.SizeBox, wt)
-        pcall(function() vScrollWrap:SetWidthOverride(22.0) end)
-        local vsSlot = listRowH:AddChildToHorizontalBox(vScrollWrap)
-        pcall(function() vsSlot:SetVerticalAlignment(0); vsSlot:SetPadding({ Left = 7, Top = 0, Right = 0, Bottom = 0 }) end)
-        UI.ScrollWrap = vScrollWrap
-
-        local vScrollV = StaticConstructObject(cls.VBox, wt)
-        vScrollWrap:AddChild(vScrollV)
-
-        local shardTexArrow = UITheme.GetNativeTexture("Shard")
-        local function BuildScrollArrowBtn(isUp)
-            local aBox = StaticConstructObject(cls.SizeBox, wt)
-            pcall(function() aBox:SetHeightOverride(20.0); aBox:SetWidthOverride(22.0) end)
-            local aBtn, aCard = UITheme.MakeCleanButtonCard(
-                wt, cls, UITheme.Colors.SurfaceCard, 3.0, UITheme.Colors.HairlineSubtle, 1.0, 2, 2, 2, 2
-            )
-            aBox:AddChild(aBtn)
-
-            local iconImg, arrowTxt = nil, nil
-            if UObjectUtils.IsValid(shardTexArrow) and UObjectUtils.IsValid(cls.Image) then
-                local iBox = StaticConstructObject(cls.SizeBox, wt)
-                pcall(function() iBox:SetWidthOverride(10.0); iBox:SetHeightOverride(10.0) end)
-                iconImg = StaticConstructObject(cls.Image, wt)
-                pcall(function()
-                    iconImg:SetBrushFromTexture(shardTexArrow, false)
-                    iconImg:SetColorAndOpacity(UITheme.Colors.Cyan)
-                    iconImg:SetRenderTransformPivot({ X = 0.5, Y = 0.5 })
-                    iconImg:SetRenderTransformAngle(isUp and 0.0 or 180.0)
-                end)
-                iBox:AddChild(iconImg)
-                if UObjectUtils.IsValid(cls.Overlay) then
-                    local aOv = StaticConstructObject(cls.Overlay, wt)
-                    aCard:SetContent(aOv)
-                    local s = aOv:AddChildToOverlay(iBox)
-                    pcall(function() s:SetHorizontalAlignment(2); s:SetVerticalAlignment(2) end)
-                else
-                    aCard:SetContent(iBox)
-                end
-            else
-                arrowTxt = StaticConstructObject(cls.Text, wt)
-                UITheme.StyleText(arrowTxt, 9, UITheme.Fonts.Secondary, UITheme.Colors.Cyan, false, 1)
-                UITheme.SetText(arrowTxt, isUp and "^" or "v")
-                aCard:SetContent(arrowTxt)
-            end
-            return aBox, aBtn, aCard, iconImg, arrowTxt
-        end
-
-        local upBox, upBtn, upCard, upIcon, upTxt = BuildScrollArrowBtn(true)
-        local upSlot = vScrollV:AddChildToVerticalBox(upBox)
-        pcall(function() upSlot:SetHorizontalAlignment(2); upSlot:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 3 }) end)
-        UI.ScrollUpBtn = upBtn
-        UI.ScrollUpCard = upCard
-        UI.ScrollUpIcon = upIcon
-        UI.ScrollUpText = upTxt
-
-        local trackOuter = StaticConstructObject(cls.Border, wt)
-        UITheme.SetFill(trackOuter, UITheme.Colors.Transparent)
-        trackOuter:SetPadding({ Left = 6, Top = 0, Right = 6, Bottom = 0 })
-        local trkOutSlot = vScrollV:AddChildToVerticalBox(trackOuter)
-        pcall(function() trkOutSlot:SetSize({ Value = 1.0, SizeRule = 1 }); trkOutSlot:SetHorizontalAlignment(0) end)
-
-        local scrollTrack = StaticConstructObject(cls.Border, wt)
-        UITheme.StyleDiscoFrame(scrollTrack, UITheme.Colors.TrackDark, UITheme.Colors.HairlineSubtle, 0.9, 2.0)
-        scrollTrack:SetPadding({ Left = 1, Top = 1, Right = 1, Bottom = 1 })
-        trackOuter:SetContent(scrollTrack)
-
-        local scrollV = StaticConstructObject(cls.VBox, wt)
-        scrollTrack:SetContent(scrollV)
-
-        local sBefore = StaticConstructObject(cls.Border, wt)
-        UITheme.SetFill(sBefore, UITheme.Colors.Transparent)
-        sBefore:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
-        UI.ScrollBeforeSlot = scrollV:AddChildToVerticalBox(sBefore)
-
-        local sThumb = StaticConstructObject(cls.Border, wt)
-        UITheme.StyleRoundedCard(sThumb, UITheme.Colors.Cyan, 2.0, nil, 0.0)
-        sThumb:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
-        UI.ScrollThumbSlot = scrollV:AddChildToVerticalBox(sThumb)
-        UI.ScrollThumbCard = sThumb
-
-        local sAfter = StaticConstructObject(cls.Border, wt)
-        UITheme.SetFill(sAfter, UITheme.Colors.Transparent)
-        sAfter:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
-        UI.ScrollAfterSlot = scrollV:AddChildToVerticalBox(sAfter)
-
-        local dnBox, dnBtn, dnCard, dnIcon, dnTxt = BuildScrollArrowBtn(false)
-        local dnSlot = vScrollV:AddChildToVerticalBox(dnBox)
-        pcall(function() dnSlot:SetHorizontalAlignment(2); dnSlot:SetPadding({ Left = 0, Top = 3, Right = 0, Bottom = 0 }) end)
-        UI.ScrollDownBtn = dnBtn
-        UI.ScrollDownCard = dnCard
-        UI.ScrollDownIcon = dnIcon
-        UI.ScrollDownText = dnTxt
-
-        -- Inspector Card (ClipToBounds keeps long descriptions contained)
-        local inspBox = StaticConstructObject(cls.SizeBox, wt)
-        pcall(function() inspBox:SetHeightOverride(82.0) end)
-        local inSlot = workV:AddChildToVerticalBox(inspBox)
-        pcall(function() inSlot:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 5 }) end)
-
-        local insp = StaticConstructObject(cls.Border, wt)
-        UITheme.StyleDiscoFrame(insp, UITheme.Colors.SurfaceCard, UITheme.Colors.HairlineSubtle, 1.2, 3.0)
-        insp:SetPadding({ Left = 11, Top = 7, Right = 11, Bottom = 7 })
-        pcall(function() insp:SetClipping(1) end) -- ClipToBounds
-        inspBox:AddChild(insp)
-
-        local inspOuterH = StaticConstructObject(cls.HBox, wt)
-        insp:SetContent(inspOuterH)
-
-        if UObjectUtils.IsValid(cls.Image) then
-            local dIconBox = StaticConstructObject(cls.SizeBox, wt)
-            pcall(function() dIconBox:SetWidthOverride(42.0); dIconBox:SetHeightOverride(42.0) end)
-            local dIcon = StaticConstructObject(cls.Image, wt)
-            dIconBox:AddChild(dIcon)
-            pcall(function() dIconBox:SetVisibility(1) end)
-            local diS = inspOuterH:AddChildToHorizontalBox(dIconBox)
-            pcall(function() diS:SetVerticalAlignment(2); diS:SetPadding({ Left = 0, Top = 0, Right = 10, Bottom = 0 }) end)
-            UI.DetailIconBox = dIconBox
-            UI.DetailIcon = dIcon
-        end
-
-        local inspV = StaticConstructObject(cls.VBox, wt)
-        local ivS = inspOuterH:AddChildToHorizontalBox(inspV)
-        pcall(function() ivS:SetSize({ Value = 1.0, SizeRule = 1 }); ivS:SetVerticalAlignment(2) end)
-
-        local inspTopH = StaticConstructObject(cls.HBox, wt)
-        local itSlot = inspV:AddChildToVerticalBox(inspTopH)
-        pcall(function() itSlot:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 3 }) end)
-
-        local dPill, dPillTxt = UITheme.MakePillBadge(wt, cls, "INFO", UITheme.Colors.CyanSoft, UITheme.Colors.Cyan, 7)
-        local dpS = inspTopH:AddChildToHorizontalBox(dPill)
-        pcall(function() dpS:SetVerticalAlignment(2); dpS:SetPadding({ Left = 0, Top = 0, Right = 8, Bottom = 0 }) end)
-        UI.DetailPill = dPill
-        UI.DetailPillText = dPillTxt
-
-        local dTitle = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(dTitle, 10, UITheme.Fonts.Secondary, UITheme.Colors.TextPrimary, false)
-        local dtS = inspTopH:AddChildToHorizontalBox(dTitle)
-        pcall(function() dtS:SetSize({ Value = 1.0, SizeRule = 1 }); dtS:SetVerticalAlignment(2) end)
-        UI.DetailTitle = dTitle
-
-        local dMeta = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(dMeta, 8, UITheme.Fonts.Secondary, UITheme.Colors.Gold, false)
-        local dmS = inspV:AddChildToVerticalBox(dMeta)
-        pcall(function() dmS:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 2 }) end)
-        UI.DetailMeta = dMeta
-
-        local dDesc = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(dDesc, 9, UITheme.Fonts.Body, UITheme.Colors.TextSecondary, true)
-        inspV:AddChildToVerticalBox(dDesc)
-        UI.DetailDesc = dDesc
-
-        -- Footer
-        local footBox = StaticConstructObject(cls.SizeBox, wt)
-        pcall(function() footBox:SetHeightOverride(28.0) end)
-        workV:AddChildToVerticalBox(footBox)
-
-        local footH = StaticConstructObject(cls.HBox, wt)
-        footBox:AddChild(footH)
-
-        local legend = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(legend, 8, UITheme.Fonts.Secondary, UITheme.Colors.TextMuted, false)
-        UITheme.SetText(legend, "A  SELECT   |   D-PAD L/R / LT/RT  SUB   |   R-STICK  SPIN")
-        local legS = footH:AddChildToHorizontalBox(legend)
-        pcall(function() legS:SetSize({ Value = 1.0, SizeRule = 1 }); legS:SetVerticalAlignment(2) end)
-        UI.LegendText = legend
-
-        local eqWrap = StaticConstructObject(cls.SizeBox, wt)
-        pcall(function() eqWrap:SetMinDesiredWidth(104.0) end)
-        local eqBtn, eqCard = UITheme.MakeCleanButtonCard(
-            wt, cls, UITheme.Colors.Gold, 3.0, UITheme.Colors.TextDark, 1.2, 12, 4, 12, 4
-        )
-        UITheme.ApplyNativeSkew(eqWrap, -8.0)
-        eqWrap:AddChild(eqBtn)
-        local eqTxt = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(eqTxt, 9, UITheme.Fonts.Secondary, UITheme.Colors.TextDark, false, 1)
-        UITheme.SetText(eqTxt, "A  EQUIP")
-        eqCard:SetContent(eqTxt)
-        footH:AddChildToHorizontalBox(eqWrap)
-        UI.EquipBtn = eqBtn
-        UI.EquipCard = eqCard
-        UI.EquipText = eqTxt
+        GameUI.Spacer(wt, cls, footH, 1.0)
+        local back = GameUI.Prompt(wt, cls, 26)
+        AddH(footH, back.Box, { V = 2 })
+        UI.Prompts.Back = back
 
         UI.Widget = uw
         UI.OwnerPC = ownerPC
         UI.World = world
-        return true
     end)
 
-    return ok == true and built == true and UObjectUtils.IsValid(UI.Widget)
+    if not ok then
+        Logger.Warn("P2Menu", "Menu build failed: %s", tostring(err))
+        P2Menu.DestroyWidget()
+        return false
+    end
+    UpdatePanelAnchors()
+    return UObjectUtils.IsValid(UI.Widget)
 end
 
 -- ============================================================================
--- DATA MODEL BUILDER (LAZY VISIBLE ICONS + FULL CO-OP / DIAGNOSTICS TAB)
+-- VISUAL REFRESH
 -- ============================================================================
 
-local function RebuildTabModel()
-    CatalogService.Refresh()
-    local ordered = CatalogService.Ordered
-    local p2 = ProfileStore.GetP2()
-    local items, subs = {}, {}
-    local expOn = CharacterApplier.IsExperimentalEnabled()
-
-    if State.TabIndex == 1 then
-        local activeCharSubs = {}
-        if State.IsLimitedMatchMode then
-            activeCharSubs = { CHARACTER_SUBS[1] }
-        else
-            for _, cs in ipairs(CHARACTER_SUBS) do
-                if cs.Kind ~= "tint" or expOn then
-                    activeCharSubs[#activeCharSubs + 1] = cs
-                end
-            end
+local function ApplyIcon(imgBox, img, item)
+    if not (UObjectUtils.IsValid(imgBox) and UObjectUtils.IsValid(img)) then return false, false end
+    if item.IconKey then
+        local okKey = GameUI.SetImage(img, item.IconKey)
+        GameUI.Show(imgBox, okKey)
+        return okKey, false
+    end
+    if item.IconDef then
+        local info, deferred = UITheme.ResolveDefinitionIcon(item.IconDef)
+        if info and UITheme.ApplyIconToImage(img, info) then
+            GameUI.Show(imgBox, true)
+            return true, deferred
         end
-        for _, cs in ipairs(activeCharSubs) do subs[#subs + 1] = cs.Pill end
-        if State.SubIndex < 1 or State.SubIndex > #activeCharSubs then State.SubIndex = 1 end
-        local sub = activeCharSubs[State.SubIndex]
-        local isModChar = (p2.CharacterKey ~= nil and p2.CharacterKey ~= "Default")
+        GameUI.Show(imgBox, false)
+        return false, deferred
+    end
+    GameUI.Show(imgBox, false)
+    return false, false
+end
 
-        if sub.Kind == "models" then
-            if #CharacterApplier.List == 0 then CharacterApplier.ScanAll() end
-            items[#items + 1] = {
-                Name = "Rescan Character Mods (Paks / ~mods)",
-                PillText = "RESCAN",
-                PillBg = UITheme.Colors.MagentaSoft,
-                PillFg = UITheme.Colors.Magenta,
-                ActionLabel = "A  SCAN",
-                Tag = "PAK SCANNER",
-                TagBg = UITheme.Colors.MagentaSoft,
-                TagFg = UITheme.Colors.Magenta,
-                Meta = "SCANS .UTOC, .PAK & INFO.JSON",
-                Description = "Scans Pagoda/Content/Paks/~mods and LogicMods in-process to refresh all installed Character Slot Mods.",
-                OnActivate = function()
-                    local list = CharacterApplier.ScanAll()
-                    if Callbacks.Notify then
-                        Callbacks.Notify(string.format("Character Registry refreshed (%d found)", #list), "Info")
-                    end
-                end,
-            }
-            local curKey = p2.CharacterKey or "Default"
-            for _, entry in ipairs(CharacterApplier.List) do
-                local showEntry = (not entry.IsExperimental) or expOn
-                if showEntry then
-                    local isCur = (tostring(entry.Key) == tostring(curKey))
-                    local isCSM = (entry.Source == "CSM")
-                    local isExpBoss = (entry.Source == "Boss")
-                    local isExpEnemy = (entry.Source == "Enemy")
-                    local badgeTxt = isCur and "ACTIVE" or (entry.Badge or (isCSM and "CSM" or "VANILLA"))
-                    local badgeBg = isCur and UITheme.Colors.EmeraldSoft
-                        or (isCSM and UITheme.Colors.MagentaSoft
-                        or (isExpBoss and UITheme.Colors.AmberSoft
-                        or (isExpEnemy and UITheme.Colors.VioletSoft or UITheme.Colors.CyanSoft)))
-                    local badgeFg = isCur and UITheme.Colors.Emerald
-                        or (isCSM and UITheme.Colors.Magenta
-                        or (isExpBoss and UITheme.Colors.Amber
-                        or (isExpEnemy and UITheme.Colors.Violet or UITheme.Colors.Cyan)))
-                    items[#items + 1] = {
-                        Name = entry.Name,
-                        PillText = badgeTxt,
-                        PillBg = badgeBg,
-                        PillFg = badgeFg,
-                        IsEquipped = isCur,
-                        ActionLabel = isCur and "EQUIPPED" or "A  APPLY",
-                        Tag = entry.IsExperimental and ("EXP " .. (entry.Badge or "MODEL")) or (isCSM and "CSM MOD" or "VANILLA"),
-                        TagBg = badgeBg,
-                        TagFg = badgeFg,
-                        Meta = "SOURCE: " .. tostring(entry.Container or "Base Game"):upper(),
-                        Description = entry.Description,
-                        OnActivate = function() if Callbacks.ApplyCharacter then Callbacks.ApplyCharacter(entry.Key) end end,
-                    }
-                end
-            end
+local function SetPlateColor(plate, color)
+    UITheme.SetFill(plate, color)
+end
 
-        elseif sub.Kind == "presets" then
-            local presets = (Config.Loadouts and Config.Loadouts.OutfitPresets) or {}
-            for idx, pr in ipairs(presets) do
-                local isAct = (not isModChar) and (not p2.CustomPieceOverride) and (idx == p2.OutfitPresetIndex)
-                items[#items + 1] = {
-                    Name = pr.Name or ("Outfit #" .. idx),
-                    PillText = isAct and "ACTIVE" or "",
-                    PillBg = isAct and UITheme.Colors.EmeraldSoft or UITheme.Colors.Transparent,
-                    PillFg = isAct and UITheme.Colors.Emerald or UITheme.Colors.TextMuted,
-                    IsEquipped = isAct,
-                    ActionLabel = "A  APPLY",
-                    Tag = "OUTFIT PRESET",
-                    TagBg = UITheme.Colors.EmeraldSoft,
-                    TagFg = UITheme.Colors.Emerald,
-                    Meta = isModChar and "SWITCHES CSM BACK TO CHARLIE + APPLIES PRESET" or "FULL CHARLIE WARDROBE PRESET",
-                    Description = string.format("Jacket: %s | Hair: %s | Glasses: %s | Sticks: %s",
-                        tostring(pr.Jacket), tostring(pr.Hair), tostring(pr.Glasses), tostring(pr.Drumsticks)),
-                    OnActivate = function() if Callbacks.ApplyOutfitPreset then Callbacks.ApplyOutfitPreset(idx) end end,
-                }
-            end
-
-        elseif sub.Kind == "slot" or sub.Kind == "multi" then
-            local multiSlots = sub.Slots or {}
-            local showPrefix = (#multiSlots > 1)
-            for _, slotNum in ipairs(multiSlots) do
-                local eqDef = p2.CosmeticSlots[slotNum]
-                local slotTag = SLOT_SHORT_TAGS[slotNum] or "PIECE"
-                for _, entry in ipairs((ordered.CosmeticsBySlot and ordered.CosmeticsBySlot[slotNum]) or {}) do
-                    local isEq = UObjectUtils.IsValid(eqDef) and UObjectUtils.Same(eqDef, entry.Def)
-                    local desc = UITheme.CleanRichText(entry.Description)
-                    if desc == "" then desc = "Equip " .. entry.Name .. " strictly on Player 2." end
-                    local dispName = showPrefix and ("[" .. slotTag .. "] " .. tostring(entry.Name)) or tostring(entry.Name)
-                    items[#items + 1] = {
-                        Name = dispName,
-                        IconDef = entry.Def,
-                        PillText = isEq and "EQUIPPED" or (showPrefix and slotTag or ""),
-                        PillBg = isEq and UITheme.Colors.EmeraldSoft or (showPrefix and UITheme.Colors.CyanSoft or UITheme.Colors.Transparent),
-                        PillFg = isEq and UITheme.Colors.Emerald or (showPrefix and UITheme.Colors.Cyan or UITheme.Colors.TextMuted),
-                        IsEquipped = isEq,
-                        ActionLabel = "A  EQUIP",
-                        Tag = slotTag,
-                        TagBg = UITheme.Colors.CyanSoft,
-                        TagFg = UITheme.Colors.Cyan,
-                        Meta = isEq and "EQUIPPED ON PLAYER 2"
-                            or ((isModChar and slotNum ~= 4) and "SWITCHES CSM BACK TO CHARLIE" or "AVAILABLE FOR PLAYER 2"),
-                        Description = desc,
-                        OnActivate = function() if Callbacks.EquipCosmetic then Callbacks.EquipCosmetic(slotNum, entry.Def) end end,
-                    }
-                end
-            end
-
-        elseif sub.Kind == "tint" then
-            items[#items + 1] = {
-                Name = "P2 Rim Tint Mode: " .. tostring(CharacterApplier.CurrentTintMode),
-                PillText = CharacterApplier.CurrentTintMode:upper(),
-                PillBg = UITheme.Colors.GoldSoft,
-                PillFg = UITheme.Colors.Gold,
-                IsEquipped = (CharacterApplier.CurrentTintMode ~= "Off"),
-                ActionLabel = "A  CYCLE",
-                Tag = "VISUAL TINT",
-                TagBg = UITheme.Colors.GoldSoft,
-                TagFg = UITheme.Colors.Gold,
-                Meta = isModChar and "APPLIES TO VANILLA CHARLIE (CSM PRESERVES SHADERS)" or "EXPERIMENTAL VISUAL HIGHLIGHT",
-                Description = "Cycles Player 2 highlight mode between AccentOnly, FullBody, and Off.",
-                OnActivate = function() if Callbacks.CycleTintMode then Callbacks.CycleTintMode() end end,
-            }
-            local palettes = (Config.Characters and Config.Characters.TintColorPalettes) or {}
-            for pIdx, pal in ipairs(palettes) do
-                local isPal = (CharacterApplier.CurrentTintPaletteIdx == pIdx)
-                items[#items + 1] = {
-                    Name = "Highlight Color: " .. tostring(pal.Name),
-                    PillText = isPal and "ACTIVE" or "",
-                    PillBg = isPal and UITheme.Colors.EmeraldSoft or UITheme.Colors.Transparent,
-                    PillFg = isPal and UITheme.Colors.Emerald or UITheme.Colors.TextMuted,
-                    IsEquipped = isPal,
-                    ActionLabel = "A  APPLY",
-                    Tag = "PALETTE",
-                    TagBg = UITheme.Colors.CyanSoft,
-                    TagFg = pal.Color or UITheme.Colors.Cyan,
-                    Meta = isPal and "ACTIVE PLAYER 2 RIM COLOR" or "SELECT PLAYER 2 RIM COLOR",
-                    Description = "Sets Player 2 visual highlight color to " .. tostring(pal.Name) .. ".",
-                    OnActivate = function() if Callbacks.SetTintPalette then Callbacks.SetTintPalette(pIdx) end end,
-                }
-            end
+local function RefreshTabs()
+    for i, tab in ipairs(TABS) do
+        local w = UI.Tabs[i]
+        if w then
+            local allowed = TabAllowed(tab.Id)
+            GameUI.Show(w.Box, allowed)
+            local active = (tab.Id == State.TabId)
+            SetPlateColor(w.Plate, active and PINK or C.Transparent)
+            UITheme.SetTextColor(w.Label, active and WHITE or MUTED)
         end
+    end
+    GameUI.SetPrompt(UI.TabPrev, "TabPrev", State.Family, "")
+    GameUI.SetPrompt(UI.TabNext, "TabNext", State.Family, "")
+    GameUI.Show(UI.PauseTag, State.MatchMode)
+end
 
-    elseif State.TabIndex == 2 then
-        subs = { "Skill Presets", "Attack Slot 1", "Attack Slot 2", "Attack Slot 3", "Attack Slot 4" }
-        if State.SubIndex < 1 or State.SubIndex > 5 then State.SubIndex = 1 end
+local function RefreshStrip()
+    local strip = State.Strip
+    local showStrip = (#strip > 1)
+    GameUI.Show(UI.StripBox, showStrip)
+    if not showStrip then return false end
 
-        if State.SubIndex == 1 then
-            local presets = (Config.Loadouts and Config.Loadouts.LoadoutPresets) or {}
-            for idx, lp in ipairs(presets) do
-                local isAct = (idx == p2.LoadoutPresetIndex)
-                local bList = lp.BossAbilities and table.concat(lp.BossAbilities, ", ") or "Mirrors P1"
-                local dList = lp.Dances and table.concat(lp.Dances, ", ") or "Groove Pack"
-                local firstBossDef = lp.BossAbilities and lp.BossAbilities[1] and CatalogService.FindBossAbility(lp.BossAbilities[1]) or nil
-                items[#items + 1] = {
-                    Name = lp.Name or ("Loadout #" .. idx),
-                    IconDef = firstBossDef,
-                    PillText = isAct and "ACTIVE" or "PRESET",
-                    PillBg = isAct and UITheme.Colors.EmeraldSoft or UITheme.Colors.GoldSoft,
-                    PillFg = isAct and UITheme.Colors.Emerald or UITheme.Colors.Gold,
-                    IsEquipped = isAct,
-                    ActionLabel = "A  APPLY",
-                    Tag = "LOADOUT PRESET",
-                    TagBg = UITheme.Colors.GoldSoft,
-                    TagFg = UITheme.Colors.Gold,
-                    Meta = "PRESS D-PAD LEFT/RIGHT OR LT/RT TO PICK SLOT 1-4",
-                    Description = string.format("Skills: %s | Dances: %s", bList, dList),
-                    OnActivate = function() if Callbacks.ApplySkillPreset then Callbacks.ApplySkillPreset(idx) end end,
-                }
-            end
-        else
-            local targetSlot = State.SubIndex - 2
-            for _, entry in ipairs(ordered.BossAbilities or {}) do
-                local eqSlot = ProfileStore.FindP2BossSlot(entry.Def)
-                local isHere = (eqSlot == targetSlot)
-                local conflict = (eqSlot ~= nil and eqSlot ~= targetSlot)
-                local idolStyle = UITheme.GetIdolStyle(entry.Idol)
-                local desc = UITheme.CleanRichText(entry.Description)
-                if desc == "" then desc = string.format("Equip '%s' strictly onto Player 2 Attack Slot %d.", entry.Name, targetSlot + 1) end
-
-                items[#items + 1] = {
-                    Name = entry.Name,
-                    IconDef = entry.Def,
-                    PillText = isHere and ("SLOT " .. (targetSlot + 1)) or (conflict and ("SWAP S" .. (eqSlot + 1)) or idolStyle.Label:upper()),
-                    PillBg = isHere and UITheme.Colors.EmeraldSoft or (conflict and UITheme.Colors.AmberSoft or idolStyle.Soft),
-                    PillFg = isHere and UITheme.Colors.Emerald or (conflict and UITheme.Colors.Amber or idolStyle.Color),
-                    IsEquipped = isHere,
-                    HasConflict = conflict,
-                    ActionLabel = conflict and "A  SWAP" or "A  EQUIP",
-                    Tag = idolStyle.Full,
-                    TagBg = idolStyle.Soft,
-                    TagFg = idolStyle.Color,
-                    Meta = isHere and ("EQUIPPED IN P2 SLOT " .. (targetSlot + 1))
-                        or (conflict and ("IN SLOT " .. (eqSlot + 1) .. " (SWAPS CLEANLY)") or ("TARGET: ATTACK SLOT " .. (targetSlot + 1))),
-                    Description = desc,
-                    OnActivate = function() if Callbacks.EquipBossSkill then Callbacks.EquipBossSkill(targetSlot, entry.Def) end end,
-                }
-            end
-        end
-
-    elseif State.TabIndex == 3 then
-        subs = { "D-Pad Up (1)", "D-Pad Right (2)", "D-Pad Down (3)", "D-Pad Left (4)" }
-        if State.SubIndex < 1 or State.SubIndex > 4 then State.SubIndex = 1 end
-        local targetSlot = State.SubIndex - 1
-
-        for _, entry in ipairs(ordered.Dances or {}) do
-            local eqSlot = ProfileStore.FindP2DanceSlot(entry.Def)
-            local isHere = (eqSlot == targetSlot)
-            local conflict = (eqSlot ~= nil and eqSlot ~= targetSlot)
-            local desc = UITheme.CleanRichText(entry.Description)
-            if desc == "" then desc = string.format("Assign '%s' strictly to Player 2's %s.", entry.Name, subs[State.SubIndex]) end
-
-            items[#items + 1] = {
-                Name = entry.Name,
-                IconDef = entry.Def,
-                PillText = isHere and ("SLOT " .. (targetSlot + 1)) or (conflict and ("SWAP S" .. (eqSlot + 1)) or ""),
-                PillBg = isHere and UITheme.Colors.EmeraldSoft or (conflict and UITheme.Colors.AmberSoft or UITheme.Colors.Transparent),
-                PillFg = isHere and UITheme.Colors.Emerald or (conflict and UITheme.Colors.Amber or UITheme.Colors.TextMuted),
-                IsEquipped = isHere,
-                HasConflict = conflict,
-                ActionLabel = conflict and "A  SWAP" or "A  ASSIGN",
-                Tag = "DANCE",
-                TagBg = UITheme.Colors.GoldSoft,
-                TagFg = UITheme.Colors.Gold,
-                Meta = isHere and "EQUIPPED IN TARGET SLOT"
-                    or (conflict and ("IN SLOT " .. (eqSlot + 1) .. " (SWAPS CLEANLY)") or ("TARGET: " .. subs[State.SubIndex]:upper())),
-                Description = desc,
-                OnActivate = function() if Callbacks.EquipDance then Callbacks.EquipDance(targetSlot, entry.Def) end end,
-            }
-        end
-
-    elseif State.TabIndex == 4 then
-        local idolOrder = (ordered.IdolOrder and #ordered.IdolOrder > 0) and ordered.IdolOrder
-            or { "Dancer", "Shred", "Rebel", "Prophet", "Doll", "Charlie" }
-        local dynamicSubs = { { Idol = "All", Pill = "ALL" } }
-        subs[#subs + 1] = "ALL"
-        for _, key in ipairs(idolOrder) do
-            if #dynamicSubs < MAX_SUB_PILLS then
-                local st = UITheme.GetIdolStyle(key)
-                local pill = UITheme.Truncate((st.Label or key):upper(), 7)
-                dynamicSubs[#dynamicSubs + 1] = { Idol = key, Pill = pill }
-                subs[#subs + 1] = pill
-            end
-        end
-
-        if State.SubIndex < 1 or State.SubIndex > #dynamicSubs then State.SubIndex = 1 end
-        local idolKey = dynamicSubs[State.SubIndex].Idol
-        local p1, p2Ctrl = SessionManager.GetP1(), SessionManager.GetP2()
-
-        local allOn = PlayerStateIsolation.AreAllUpgradesEnabledOnP2()
-        items[#items + 1] = {
-            Name = "Unlock All Upgrades (P2 Only)",
-            PillText = allOn and "ALL ON" or "OFF",
-            PillBg = allOn and UITheme.Colors.EmeraldSoft or UITheme.Colors.GoldSoft,
-            PillFg = allOn and UITheme.Colors.Emerald or UITheme.Colors.Gold,
-            IsEquipped = allOn,
-            ActionLabel = allOn and "A  RESET" or "A  UNLOCK ALL",
-            Tag = "UPGRADES",
-            TagBg = UITheme.Colors.EmeraldSoft,
-            TagFg = UITheme.Colors.Emerald,
-            Meta = "UNLOCKS ALL IDOL SKILL TREE UPGRADES FOR PLAYER 2",
-            Description = "Enables or resets all Idol skill tree upgrades for Player 2.",
-            OnActivate = function()
-                if Callbacks.ToggleUnlockAllUpgrades then Callbacks.ToggleUnlockAllUpgrades(not allOn) end
-            end,
-        }
-
-        for _, entry in ipairs((ordered.UpgradesByIdol and ordered.UpgradesByIdol[idolKey]) or {}) do
-            local isOn = PlayerStateIsolation.IsUpgradeEquippedOnP2(p1, p2Ctrl, entry.Def)
-            local idolStyle = UITheme.GetIdolStyle(entry.Idol)
-            local desc = UITheme.CleanRichText(entry.Description)
-            if desc == "" then desc = "Toggle upgrade '" .. entry.Name .. "' strictly on Player 2." end
-
-            items[#items + 1] = {
-                Name = entry.Name,
-                IconDef = entry.Def,
-                PillText = isOn and "ON" or "OFF",
-                PillBg = isOn and UITheme.Colors.EmeraldSoft or UITheme.Colors.TrackDark,
-                PillFg = isOn and UITheme.Colors.Emerald or UITheme.Colors.TextMuted,
-                IsEquipped = isOn,
-                ActionLabel = isOn and "A  DISABLE" or "A  ENABLE",
-                Tag = idolStyle.Full,
-                TagBg = idolStyle.Soft,
-                TagFg = idolStyle.Color,
-                Meta = isOn and "ACTIVE ON PLAYER 2" or "INACTIVE ON PLAYER 2",
-                Description = desc,
-                OnActivate = function() if Callbacks.ToggleUpgrade then Callbacks.ToggleUpgrade(entry.Def) end end,
-            }
-        end
-
-    elseif State.TabIndex == 5 then
-        local showDiag = (not State.IsLimitedMatchMode) and expOn
-        subs = showDiag and { "GENERAL", "DIAGNOSTICS" } or { "GENERAL" }
-        if State.SubIndex < 1 or State.SubIndex > #subs then State.SubIndex = 1 end
-
-        if State.SubIndex == 1 then
-            local function AddCommonCameraAndHudSettings()
-                items[#items + 1] = {
-                    Name = "Screen / Camera Mode: " .. ViewportController.GetScreenModeLabel(),
-                    PillText = ViewportController.GetScreenModeShortTag(),
-                    PillBg = UITheme.Colors.CyanSoft,
-                    PillFg = UITheme.Colors.Cyan,
-                    ActionLabel = "A  CYCLE",
-                    Tag = "CAMERA",
-                    TagBg = UITheme.Colors.CyanSoft,
-                    TagFg = UITheme.Colors.Cyan,
-                    Meta = "HOTKEY: F9 (DIVE BAR USES SPLIT-SCREEN)",
-                    Description = "Cycles Horizontal Split, Vertical Split, and Shared Arena Camera.",
-                    OnActivate = function() ViewportController.CycleScreenMode(true) end,
-                }
-
-                local fovOn = ViewportController.CustomFOVEnabled
-                local fovLabel = ViewportController.GetFOVModeLabel()
-                local fovTag = ViewportController.GetFOVModeShortTag()
-                items[#items + 1] = {
-                    Name = "Camera FOV: " .. fovLabel,
-                    PillText = fovTag,
-                    PillBg = fovOn and UITheme.Colors.CyanSoft or UITheme.Colors.TrackDark,
-                    PillFg = fovOn and UITheme.Colors.Cyan or UITheme.Colors.TextMuted,
-                    IsEquipped = fovOn,
-                    ActionLabel = "A  CYCLE",
-                    Tag = "CAMERA FOV",
-                    TagBg = UITheme.Colors.CyanSoft,
-                    TagFg = UITheme.Colors.Cyan,
-                    Meta = "OPTIONS: DEFAULT / WIDE / WIDER",
-                    Description = "Cycles Camera FOV between Default, Wide, and Wider.",
-                    OnActivate = function()
-                        ViewportController.CycleFOVPreset()
-                    end,
-                }
-
-                local hudScalePct = math.floor(VanillaHUD.GetSharedScale() * 100 + 0.5)
-                items[#items + 1] = {
-                    Name = "Arena P2 HUD Scale: " .. hudScalePct .. "%",
-                    PillText = hudScalePct .. "%",
-                    PillBg = UITheme.Colors.GoldSoft,
-                    PillFg = UITheme.Colors.Gold,
-                    ActionLabel = "A  STEP",
-                    Tag = "VANILLA HUD",
-                    TagBg = UITheme.Colors.GoldSoft,
-                    TagFg = UITheme.Colors.Gold,
-                    Meta = "RANGE 60% - 110% (SHARED/ARENA CAMERA)",
-                    Description = "Adjusts the scale of Player 2's native HUD cluster in Shared/Arena Camera.",
-                    OnActivate = function()
-                        VanillaHUD.StepSharedScale(0.08)
-                        if Callbacks.SaveProfile then UObjectUtils.SafeCall("Menu.SaveHUDScale", Callbacks.SaveProfile) end
-                    end,
-                }
-
-                local hudCfgRef = Config.HUD or {}
-                local circlesOn = (hudCfgRef.ShowSharedPlayerCircles ~= false)
-                items[#items + 1] = {
-                    Name = "Arena Floor Circles (P1 Cyan / P2 Pink)",
-                    PillText = circlesOn and "ON" or "OFF",
-                    PillBg = circlesOn and UITheme.Colors.CyanSoft or UITheme.Colors.TrackDark,
-                    PillFg = circlesOn and UITheme.Colors.Cyan or UITheme.Colors.TextMuted,
-                    IsEquipped = circlesOn,
-                    ActionLabel = "A  TOGGLE",
-                    Tag = "ARENA MARKERS",
-                    TagBg = UITheme.Colors.CyanSoft,
-                    TagFg = UITheme.Colors.Cyan,
-                    Meta = circlesOn and "P1 CYAN + P2 PINK FLOOR RINGS ACTIVE IN-MATCH" or "FLOOR RINGS HIDDEN",
-                    Description = "Displays compact Cyan (P1) and Pink (P2) rings beneath players during Shared/Arena combat.",
-                    OnActivate = function()
-                        if Config.HUD then
-                            Config.HUD.ShowSharedPlayerCircles = not (Config.HUD.ShowSharedPlayerCircles ~= false)
-                        end
-                        if Callbacks.SaveProfile then UObjectUtils.SafeCall("Menu.SaveCircles", Callbacks.SaveProfile) end
-                    end,
-                }
-
-                local dynCamOn = (ViewportController.DynamicSharedCameraEnabled ~= false)
-                items[#items + 1] = {
-                    Name = "Shared View Top-Down Camera",
-                    PillText = dynCamOn and "ON" or "OFF",
-                    PillBg = dynCamOn and UITheme.Colors.CyanSoft or UITheme.Colors.TrackDark,
-                    PillFg = dynCamOn and UITheme.Colors.Cyan or UITheme.Colors.TextMuted,
-                    IsEquipped = dynCamOn,
-                    ActionLabel = "A  TOGGLE",
-                    Tag = "SHARED CAMERA",
-                    TagBg = UITheme.Colors.CyanSoft,
-                    TagFg = UITheme.Colors.Cyan,
-                    Meta = dynCamOn and "TOP-DOWN MIDPOINT CAMERA ACTIVE IN SHARED VIEW" or "FOLLOWS PLAYER 1 CAMERA",
-                    Description = "Frames both Player 1 and Player 2 from an elevated top-down arena perspective in Shared View (on by default).",
-                    OnActivate = function() ViewportController.ToggleDynamicSharedCamera() end,
-                }
-            end
-
-            AddCommonCameraAndHudSettings()
-
-            if not State.IsLimitedMatchMode then
-                local leashOn = SessionManager.State.AutoLeashEnabled
-                items[#items + 1] = {
-                    Name = "Auto-Leash P2 in Shared View",
-                    PillText = leashOn and "ON" or "OFF",
-                    PillBg = leashOn and UITheme.Colors.CyanSoft or UITheme.Colors.TrackDark,
-                    PillFg = leashOn and UITheme.Colors.Cyan or UITheme.Colors.TextMuted,
-                    IsEquipped = leashOn,
-                    ActionLabel = "A  TOGGLE",
-                    Tag = "SHARED CAMERA",
-                    TagBg = UITheme.Colors.CyanSoft,
-                    TagFg = UITheme.Colors.Cyan,
-                    Meta = "AUTO-WARPS P2 IF TOO FAR OFF-SCREEN",
-                    Description = "Automatically regroups Player 2 if separated far off-screen in Shared/Arena View.",
-                    OnActivate = function() SessionManager.ToggleAutoLeash() end,
-                }
-
-                items[#items + 1] = {
-                    Name = "Controllers: " .. (InputRouting.OffsetGamepad and "1 KB/Mouse + 1 Pad" or "2 Gamepads"),
-                    PillText = "SWAP",
-                    PillBg = UITheme.Colors.GoldSoft,
-                    PillFg = UITheme.Colors.Gold,
-                    ActionLabel = "A  TOGGLE",
-                    Tag = "INPUT",
-                    TagBg = UITheme.Colors.GoldSoft,
-                    TagFg = UITheme.Colors.Gold,
-                    Meta = "1 KB+M + 1 PAD vs 2 GAMEPADS",
-                    Description = "Switches gameplay controller assignment between 1 KB/Mouse (P1) + 1 Pad (P2) and 2 Gamepads.",
-                    OnActivate = function() InputRouting.ToggleGamepadOffset() end,
-                }
-
-                items[#items + 1] = {
-                    Name = "Experimental Features",
-                    PillText = expOn and "ON" or "OFF",
-                    PillBg = expOn and UITheme.Colors.AmberSoft or UITheme.Colors.TrackDark,
-                    PillFg = expOn and UITheme.Colors.Amber or UITheme.Colors.TextMuted,
-                    IsEquipped = expOn,
-                    ActionLabel = "A  TOGGLE",
-                    Tag = "EXPERIMENTAL",
-                    TagBg = UITheme.Colors.AmberSoft,
-                    TagFg = UITheme.Colors.Amber,
-                    Meta = expOn and "TINTS, BOSS/ENEMY MODELS & DIAGNOSTICS UNLOCKED" or "ENABLE FOR TINTS, BOSS/ENEMY MODELS & DIAGNOSTICS",
-                    Description = "Unlocks experimental features: Character Rim Tints, playable SKEL_Humanoid Boss/Enemy models, and Diagnostics.",
-                    OnActivate = function()
-                        if Callbacks.ToggleExperimental then Callbacks.ToggleExperimental() end
-                    end,
-                }
-            end
-
-            items[#items + 1] = {
-                Name = "Regroup Player 2 Beside Player 1",
-                PillText = "WARP",
-                PillBg = UITheme.Colors.CyanSoft,
-                PillFg = UITheme.Colors.Cyan,
-                ActionLabel = "A  WARP",
-                Tag = "SESSION",
-                TagBg = UITheme.Colors.CyanSoft,
-                TagFg = UITheme.Colors.Cyan,
-                Meta = "TELEPORTS P2 TO P1",
-                Description = "Teleports Player 2 directly next to Player 1.",
-                OnActivate = function()
-                    SessionManager.TeleportP2ToP1()
-                    P2Menu.Close()
-                end,
-            }
-
-            items[#items + 1] = {
-                Name = "Leave Co-op (Disconnect Player 2)",
-                PillText = "LEAVE",
-                PillBg = UITheme.Colors.CrimsonSoft,
-                PillFg = UITheme.Colors.Crimson,
-                ActionLabel = "A  LEAVE",
-                Tag = "DROP-OUT",
-                TagBg = UITheme.Colors.CrimsonSoft,
-                TagFg = UITheme.Colors.Crimson,
-                Meta = "DISCONNECTS P2 & RESTORES SOLO",
-                Description = "Cleanly disconnects Player 2, removes P2 HUD widgets, and restores solo gameplay.",
-                OnActivate = function()
-                    P2Menu.Close(true)
-                    SessionManager.DespawnP2()
-                end,
-            }
-        else
-            -- Diagnostics sub-view
-            local isoSt = PlayerStateIsolation.Status
-            local hookSum = HookRegistry.GetHealthSummary()
-            local hudSt = VanillaHUD.GetStatus()
-            local schedSt = Scheduler.GetStats()
-            local logSt = Logger.GetStats()
-
-            items[#items + 1] = {
-                Name = string.format("PPD Isolation: %s (%s)", isoSt.Verified and "VERIFIED" or "UNBOUND", isoSt.LastBindMode),
-                PillText = isoSt.BleedDetectedCount == 0 and "CLEAN" or ("BLEED:" .. isoSt.BleedDetectedCount),
-                PillBg = isoSt.BleedDetectedCount == 0 and UITheme.Colors.EmeraldSoft or UITheme.Colors.CrimsonSoft,
-                PillFg = isoSt.BleedDetectedCount == 0 and UITheme.Colors.Emerald or UITheme.Colors.Crimson,
-                IsEquipped = isoSt.Verified and isoSt.BleedDetectedCount == 0,
-                Tag = "ISOLATION",
-                TagBg = UITheme.Colors.EmeraldSoft,
-                TagFg = UITheme.Colors.Emerald,
-                Meta = string.format("Swaps=%d StrayBlocked=%d LP_Iso=%s ASC=%s",
-                    isoSt.ScopedSwapCount, isoSt.StrayDelegateBlockedCount,
-                    tostring(isoSt.LP_PPD_Isolated), tostring(isoSt.ASCIsolated)),
-                Description = "Shows Player 1 vs Player 2 PlaythroughData & UpgradeComponent isolation proof.",
-                OnActivate = function() PlayerStateIsolation.AuditIntegrity() end,
-            }
-            items[#items + 1] = {
-                Name = string.format("Vanilla P2 HUD: %s (%d widgets)", hudSt.Mode, hudSt.SharedWidgetsMounted),
-                PillText = hudSt.SharedVisible and "LIVE" or hudSt.Mode:upper(),
-                PillBg = UITheme.Colors.CyanSoft,
-                PillFg = UITheme.Colors.Cyan,
-                Tag = "HUD STATUS",
-                TagBg = UITheme.Colors.CyanSoft,
-                TagFg = UITheme.Colors.Cyan,
-                Meta = string.format("Scale=%.2f SplitFallback=%s", hudSt.SharedScale, tostring(hudSt.SplitFallbackMounted)),
-                Description = "Press A to rebuild Player 2's native HUD bindings.",
-                OnActivate = function() VanillaHUD.Rebuild() end,
-            }
-            items[#items + 1] = {
-                Name = string.format("Hooks: %d/%d Active | %d Calls | %d Err",
-                    hookSum.Registered, hookSum.Total, hookSum.Calls, hookSum.Errors),
-                PillText = hookSum.Pending == 0 and "OK" or (hookSum.Pending .. " PEND"),
-                PillBg = hookSum.Errors == 0 and UITheme.Colors.EmeraldSoft or UITheme.Colors.AmberSoft,
-                PillFg = hookSum.Errors == 0 and UITheme.Colors.Emerald or UITheme.Colors.Amber,
-                Tag = "HOOKS",
-                TagBg = UITheme.Colors.GoldSoft,
-                TagFg = UITheme.Colors.Gold,
-                Meta = string.format("Scheduler=%s Gen=%d MissingWarnings=%d UpgBridge=%s",
-                    tostring(schedSt.Mode), schedSt.Generation, logSt.MissingCount,
-                    tostring(UObjectUtils.GetUpgradeBridgeMode and UObjectUtils.GetUpgradeBridgeMode() or "?")),
-                Description = (#hookSum.MissingList > 0)
-                    and ("Unresolved: " .. table.concat(hookSum.MissingList, ", "))
-                    or "All registered hooks resolved cleanly.",
-                OnActivate = function() HookRegistry.ReportMissingHooks("DiagnosticsRefresh") end,
-            }
-            items[#items + 1] = {
-                Name = "Mod frame cost (last 30 s)",
-                PillText = "PERF",
-                PillBg = UITheme.Colors.VioletSoft,
-                PillFg = UITheme.Colors.Violet,
-                Tag = "PERFORMANCE",
-                TagBg = UITheme.Colors.VioletSoft,
-                TagFg = UITheme.Colors.Violet,
-                Meta = "Heaviest scheduler tasks, hooks and object scans",
-                Description = Perf.GetSummary(),
-            }
-
-            local p1Pawn, p2Pawn = SessionManager.GetP1Pawn(), SessionManager.GetP2Pawn()
-            local revSys = _G.__LocalCoopMod and _G.__LocalCoopMod.ReviveSystem or nil
-            if revSys and revSys.Players then
-                local s1, s2 = revSys.Players[0], revSys.Players[1]
-                local h1 = p1Pawn and revSys.GetHealth(p1Pawn) or 0.0
-                local m1 = p1Pawn and revSys.GetMaxHealth(p1Pawn) or 0.0
-                local h2 = p2Pawn and revSys.GetHealth(p2Pawn) or 0.0
-                local m2 = p2Pawn and revSys.GetMaxHealth(p2Pawn) or 0.0
-                items[#items + 1] = {
-                    Name = string.format("Revive FSM: P1=%s (%.0f/%.0f) | P2=%s (%.0f/%.0f)",
-                        tostring(s1 and s1.State), h1, m1, tostring(s2 and s2.State), h2, m2),
-                    PillText = (s1 and s1.State == "Alive" and s2 and s2.State == "Alive") and "READY" or "ACTIVE",
-                    PillBg = UITheme.Colors.EmeraldSoft,
-                    PillFg = UITheme.Colors.Emerald,
-                    Tag = "REVIVE FSM",
-                    TagBg = UITheme.Colors.EmeraldSoft,
-                    TagFg = UITheme.Colors.Emerald,
-                    Meta = string.format("Catalog: %d Boss Skills | %d Total Upgrades",
-                        #(ordered.BossAbilities or {}), #(ordered.AllUpgrades or {})),
-                    Description = "Shows live Player 1 and Player 2 health & Revive state machine status.",
-                }
-            end
-
-            local recent = Logger.GetRecent(6)
-            for i = #recent, 1, -1 do
-                local e = recent[i]
-                items[#items + 1] = {
-                    Name = string.format("[%s][%s] %s", e.Level, e.Tag, e.Message),
-                    PillText = e.Level,
-                    PillBg = (e.Level == "ERROR" or e.Level == "WARN") and UITheme.Colors.AmberSoft or UITheme.Colors.TrackDark,
-                    PillFg = (e.Level == "ERROR" or e.Level == "WARN") and UITheme.Colors.Amber or UITheme.Colors.TextSecondary,
-                    Tag = "LOG",
-                    TagBg = UITheme.Colors.TrackDark,
-                    TagFg = UITheme.Colors.TextSecondary,
-                    Meta = string.format("t=%.1fs | Source=%s", e.Time, e.Tag),
-                    Description = e.Message,
-                }
+    local needsWarmup = false
+    local ci = State.CatIndex[State.TabId] or 1
+    for s = 1, MAX_STRIP do
+        local w = UI.StripSlots[s]
+        local entry = strip[s]
+        if w then
+            if entry then
+                GameUI.Show(w.Col, true)
+                local active = (s == ci)
+                SetPlateColor(w.Plate, active and (entry.Accent or PINK) or PLATE)
+                local hasIcon, deferred = ApplyIcon(w.IconBox, w.Icon, { IconKey = entry.Icon, IconDef = entry.IconDef })
+                needsWarmup = needsWarmup or deferred
+                GameUI.Tint(w.Icon, active and ICON_FULL or ICON_DIM)
+                UITheme.SetText(w.Text, hasIcon and "" or (entry.Text or ""))
+                UITheme.SetTextColor(w.Text, active and WHITE or MUTED)
+                UITheme.SetText(w.Caption, entry.Short or "")
+                UITheme.SetTextColor(w.Caption, active and WHITE or MUTED)
+                pcall(function()
+                    w.Box:SetRenderTransformPivot({ X = 0.5, Y = 0.5 })
+                    if not active then w.Box:SetRenderScale({ X = 1.0, Y = 1.0 }) end
+                end)
+            else
+                GameUI.Show(w.Col, false)
             end
         end
     end
+    GameUI.SetPrompt(UI.CatPrev, "CatPrev", State.Family, "")
+    GameUI.SetPrompt(UI.CatNext, "CatNext", State.Family, "")
+    return needsWarmup
+end
 
-    State.SubLabels = subs
-    State.Items = items
+local function RefreshGrid(pageStart)
+    local needsWarmup = false
+    for i = 1, GRID_PAGE do
+        local t = UI.Tiles[i]
+        local idx = pageStart + i - 1
+        local item = State.Items[idx]
+        if t then
+            if item then
+                GameUI.Show(t.Box, true, false)
+                local sel = (idx == State.Cursor)
+                local hasIcon, deferred = ApplyIcon(t.IconBox, t.Icon, item)
+                needsWarmup = needsWarmup or deferred
+                UITheme.SetText(t.Name, hasIcon and "" or UITheme.Truncate(item.Name, 30))
+                GameUI.Show(t.Name, not hasIcon)
 
-    local count = #items
-    if count == 0 then
-        State.SelectedIndex = 1
-        State.WindowStart = 1
+                if t.BgOk then
+                    local key = sel and "ItemBoxHover" or (item.Equipped and "ItemBoxSelected" or "ItemBox")
+                    if not GameUI.SetImage(t.BgImg, key) then GameUI.SetImage(t.BgImg, "ItemBox") end
+                else
+                    SetPlateColor(t.BgPlate, sel and { R = 0.22, G = 0.05, B = 0.26, A = 0.98 } or PLATE)
+                end
+                GameUI.Show(t.SpikesBox, sel)
+                GameUI.Show(t.Outline, sel)
+                GameUI.Show(t.CheckBox, item.Equipped == true)
+                GameUI.Show(t.BadgeBox, item.Badge ~= nil)
+                if item.Badge then
+                    UITheme.SetText(t.BadgeText, item.Badge)
+                    SetPlateColor(t.BadgePlate, item.BadgeColor or PINK)
+                end
+                pcall(function()
+                    t.Box:SetRenderTransformPivot({ X = 0.5, Y = 0.5 })
+                    if not sel then t.Box:SetRenderScale({ X = 1.0, Y = 1.0 }) end
+                    t.Box:SetRenderOpacity(item.Dim and 0.5 or 1.0)
+                end)
+                if State.FlashIndex ~= idx then
+                    UITheme.SetFill(t.Flash, { R = 1, G = 1, B = 1, A = 0.0 })
+                end
+            else
+                GameUI.Show(t.Box, false, false)
+            end
+        end
+    end
+    return needsWarmup
+end
+
+local function RefreshList(pageStart, rows)
+    local needsWarmup = false
+    for r = 1, LIST_ROWS_TALL do
+        local w = UI.Rows[r]
+        local idx = pageStart + r - 1
+        local item = (r <= rows) and State.Items[idx] or nil
+        if w then
+            if item then
+                GameUI.Show(w.Box, true)
+                local sel = (idx == State.Cursor)
+                local danger = (item.Kind == "danger")
+                local confirming = danger and State.ConfirmIndex == idx and os.clock() < State.ConfirmUntil
+                SetPlateColor(w.Plate, sel and (danger and { R = 0.30, G = 0.04, B = 0.08, A = 0.98 } or { R = 0.20, G = 0.05, B = 0.24, A = 0.98 }) or PLATE_SOFT)
+                SetPlateColor(w.Bar, sel and (danger and C.Crimson or PINK) or C.Transparent)
+                local name = item.Name or ""
+                if confirming then name = "Press again to leave" end
+                UITheme.SetText(w.Name, name)
+                UITheme.SetTextColor(w.Name, danger and C.Crimson or (sel and WHITE or { R = 0.90, G = 0.88, B = 0.95, A = 0.86 }))
+
+                local _, deferred = ApplyIcon(w.IconBox, w.Icon, item)
+                needsWarmup = needsWarmup or deferred
+
+                GameUI.Show(w.BadgeBox, item.Badge ~= nil)
+                if item.Badge then
+                    UITheme.SetText(w.BadgeText, item.Badge)
+                    SetPlateColor(w.BadgePlate, item.BadgeColor or PINK)
+                end
+
+                local hasValue = (item.Value ~= nil)
+                GameUI.Show(w.Value, hasValue)
+                if hasValue then
+                    UITheme.SetText(w.Value, item.Value)
+                    local valueColor = YELLOW
+                    if item.Kind == "toggle" and not item.On then valueColor = MUTED end
+                    UITheme.SetTextColor(w.Value, valueColor)
+                end
+                -- Arrows only on the selected option; other rows keep the space so values line up.
+                local arrows = hasValue and sel
+                GameUI.Show(w.LeftBox, arrows, not hasValue)
+                GameUI.Show(w.RightBox, arrows, not hasValue)
+                GameUI.Show(w.CheckBox, item.Equipped == true)
+            else
+                GameUI.Show(w.Box, false)
+            end
+        end
+    end
+    return needsWarmup
+end
+
+local function RefreshDetails(item)
+    local cat = State.Category
+    if not item then
+        UITheme.SetText(UI.Kicker, cat and cat.Label or "")
+        UITheme.SetText(UI.DName, "Nothing here yet")
+        UITheme.SetText(UI.DDesc, "This list fills in once the game has loaded its catalogue. Try again in a moment.")
+        UITheme.SetText(UI.DStatus, "")
+        GameUI.Show(UI.DStatusCheck, false)
+        GameUI.Show(UI.DIconBox, false)
+        return false
+    end
+    UITheme.SetText(UI.Kicker, item.Kicker or (cat and cat.Label) or "")
+    UITheme.SetTextColor(UI.Kicker, item.KickerColor or PINK)
+    UITheme.SetText(UI.DName, item.Name or "")
+    local _, deferred = ApplyIcon(UI.DIconBox, UI.DIcon, item)
+    local desc = item.Desc
+    if desc == nil or desc == "" then desc = (cat and cat.Layout == "grid") and "No description." or "" end
+    UITheme.SetText(UI.DDesc, UITheme.Truncate(desc, 260))
+    local status = item.Status
+    if item.Kind == "toggle" or item.Kind == "cycle" then
+        status = "NOW  " .. tostring(item.Value or ""):upper()
+    end
+    UITheme.SetText(UI.DStatus, status or "")
+    UITheme.SetTextColor(UI.DStatus, item.StatusColor or (item.Equipped and YELLOW or PINK))
+    GameUI.Show(UI.DStatusCheck, item.Equipped == true)
+    return deferred
+end
+
+local function RefreshFooter(item)
+    local fam = State.Family
+    if item and item.OnStep then
+        GameUI.SetPrompt(UI.Prompts.Confirm, "Confirm", fam, "CHANGE")
+    elseif item and item.OnActivate then
+        GameUI.SetPrompt(UI.Prompts.Confirm, "Confirm", fam, item.ActionLabel or "SELECT")
+    elseif item then
+        GameUI.SetPrompt(UI.Prompts.Confirm, "Confirm", fam, item.ActionLabel or "SELECTED", true)
     else
-        if State.SelectedIndex > count then State.SelectedIndex = count end
-        if State.SelectedIndex < 1 then State.SelectedIndex = 1 end
-        if State.SelectedIndex < State.WindowStart then
-            State.WindowStart = State.SelectedIndex
-        elseif State.SelectedIndex > (State.WindowStart + VISIBLE_ROWS - 1) then
-            State.WindowStart = State.SelectedIndex - VISIBLE_ROWS + 1
-        end
-        if State.WindowStart < 1 then State.WindowStart = 1 end
+        GameUI.SetPrompt(UI.Prompts.Confirm, nil)
     end
+    if State.Context then
+        GameUI.SetPrompt(UI.Prompts.Context, "Context", fam, State.Context.Label)
+    else
+        GameUI.SetPrompt(UI.Prompts.Context, nil)
+    end
+    if State.TabId == "style" or State.TabId == "dances" then
+        GameUI.SetPrompt(UI.Prompts.Rotate, "Rotate", fam, "TURN")
+    else
+        GameUI.SetPrompt(UI.Prompts.Rotate, nil)
+    end
+    GameUI.SetPrompt(UI.Prompts.Back, "Back", fam, State.MatchMode and "RESUME" or "CLOSE")
 end
 
--- ============================================================================
--- VISUAL REFRESH (RESOLVES ICONS ONLY FOR VISIBLE ITEMS)
--- ============================================================================
-
-local function RefreshUI()
+-- keepModel: a pure cursor move, where the items have not changed.
+local function RefreshUI(keepModel)
     if not (State.IsOpen and UObjectUtils.IsValid(UI.Widget)) then return end
     UpdatePanelAnchors()
-    RebuildTabModel()
+    if not keepModel then RebuildModel(false) end
+    State.Family = GameUI.GetPadFamily(SessionManager.GetP2())
 
-    local tabDef = TAB_DEFS[State.TabIndex] or TAB_DEFS[1]
-    local tabAccent = tabDef.Accent or UITheme.Colors.Cyan
-    local p2 = ProfileStore.GetP2()
-    local needsIconWarmup = false
+    local needsWarmup = false
+    RefreshTabs()
+    needsWarmup = RefreshStrip() or needsWarmup
 
-    for i, tDef in ipairs(TAB_DEFS) do
-        local allowed = (not State.IsLimitedMatchMode) or (i == 1 or i == 2 or i == 5)
-        if UObjectUtils.IsValid(UI.NavBoxes[i]) then
-            pcall(function() UI.NavBoxes[i]:SetVisibility(allowed and 0 or 1) end)
-        end
-        local lbl = (State.IsLimitedMatchMode and tDef.LimitedLabel) and tDef.LimitedLabel or tDef.Label
-        UITheme.SetText(UI.NavTexts[i], lbl)
+    local cat = State.Category
+    local isGrid = (cat and cat.Layout == "grid")
+    local size = PageSize()
+    local page, pages = CurrentPage(), PageCount()
+    local pageStart = (page - 1) * size + 1
 
-        local active = (i == State.TabIndex)
-        UITheme.SetFill(UI.NavCards[i], active and UITheme.Colors.SurfaceSelected or UITheme.Colors.Transparent)
-        UITheme.SetOutlineColor(UI.NavCards[i],
-            active and (tDef.Accent or UITheme.Colors.Cyan) or UITheme.Colors.Transparent,
-            active and 1.2 or 0.0)
-        UITheme.SetFill(UI.NavBars[i], active and (tDef.Accent or UITheme.Colors.Cyan) or UITheme.Colors.Transparent)
-        UITheme.SetTextColor(UI.NavTexts[i], active and UITheme.Colors.TextPrimary or UITheme.Colors.TextSecondary)
-    end
+    UITheme.SetText(UI.Title, cat and cat.Label or "")
+    UITheme.SetText(UI.PageText, pages > 1 and string.format("%d / %d", page, pages) or "")
+    GameUI.Show(UI.PagePrevBox, pages > 1, false)
+    GameUI.Show(UI.PageNextBox, pages > 1, false)
+    GameUI.Tint(UI.PagePrev, page > 1 and ICON_FULL or ICON_DIM)
+    GameUI.Tint(UI.PageNext, page < pages and ICON_FULL or ICON_DIM)
 
-    if UObjectUtils.IsValid(UI.IsoPill) then
-        if State.IsLimitedMatchMode then
-            pcall(function() UI.IsoPill:SetVisibility(0) end)
-            UITheme.SetFill(UI.IsoPill, UITheme.Colors.GoldSoft)
-            UITheme.SetTextColor(UI.IsoText, UITheme.Colors.Gold)
-            UITheme.SetText(UI.IsoText, "PAUSED | MATCH")
-        else
-            pcall(function() UI.IsoPill:SetVisibility(1) end)
-        end
-    end
-
-    local secHdr = (State.IsLimitedMatchMode and tabDef.LimitedLabel) and tabDef.LimitedLabel or tabDef.Title
-    UITheme.SetText(UI.SectionTitle, secHdr)
-    if UObjectUtils.IsValid(UI.LegendText) then
-        UITheme.SetText(UI.LegendText,
-            State.IsLimitedMatchMode
-                and "A  SELECT   |   LB / RB  TABS   |   B / SELECT  RESUME"
-                or  "A  SELECT   |   LT / RT  SUB   |   R-STICK  SPIN")
-    end
-    local total = #State.Items
-    local canScrollUp = (total > VISIBLE_ROWS) and (State.WindowStart > 1)
-    local canScrollDown = (total > VISIBLE_ROWS) and ((State.WindowStart + VISIBLE_ROWS - 1) < total)
-    local scrollCue = ""
-    if canScrollUp and canScrollDown then
-        scrollCue = "  [UP/DN]"
-    elseif canScrollDown then
-        scrollCue = "  [MORE]"
-    elseif canScrollUp then
-        scrollCue = "  [TOP]"
-    end
-    UITheme.SetText(UI.CountText, total > 0 and (string.format("%d / %d", State.SelectedIndex, total) .. scrollCue) or "0 / 0")
-
-    local showSlotGrid = (State.TabIndex == 2 or State.TabIndex == 3)
-    local showFilterBar = (not showSlotGrid) and (#State.SubLabels > 1)
-    if UObjectUtils.IsValid(UI.SlotGridWrap) then
-        pcall(function() UI.SlotGridWrap:SetVisibility(showSlotGrid and 0 or 1) end)
-    end
-    if UObjectUtils.IsValid(UI.FilterBarWrap) then
-        pcall(function() UI.FilterBarWrap:SetVisibility(showFilterBar and 0 or 1) end)
-    end
-
-    if showSlotGrid then
-        local isDance = (State.TabIndex == 3)
-        local dirLabels = { "UP", "RIGHT", "DOWN", "LEFT" }
-        for nodeIdx = 1, 5 do
-            local targeted = false
-            local slotAccent = SLOT_DISCO_ACCENTS[nodeIdx] or tabAccent
-            local hdrStr, valStr, slotDef = "", "", nil
-
-            if nodeIdx <= 4 then
-                local slotZero = nodeIdx - 1
-                if isDance then
-                    targeted = (State.SubIndex == nodeIdx)
-                    hdrStr = dirLabels[nodeIdx] .. "  D" .. nodeIdx
-                    slotDef = p2.DanceSlots[slotZero]
-                    valStr = UITheme.Truncate(ProfileStore.GetSlotDisplayName(slotDef), 14)
-                else
-                    targeted = (State.SubIndex == (nodeIdx + 1))
-                    hdrStr = dirLabels[nodeIdx] .. "  ATK " .. nodeIdx
-                    slotDef = p2.BossAbilitySlots[slotZero]
-                    valStr = UITheme.Truncate(ProfileStore.GetSlotDisplayName(slotDef), 14)
-                end
-            else
-                if isDance then
-                    hdrStr = "D-PAD"; valStr = "WHEEL"
-                else
-                    targeted = (State.SubIndex == 1)
-                    hdrStr = "BUILDS"
-                    valStr = "Preset #" .. tostring(p2.LoadoutPresetIndex or 1)
-                end
-            end
-
-            UITheme.SetFill(UI.SlotCards[nodeIdx], targeted and UITheme.Colors.SurfaceSelected or UITheme.Colors.SurfaceCard)
-            UITheme.SetOutlineColor(UI.SlotCards[nodeIdx],
-                targeted and UITheme.Colors.Gold or (slotDef and slotAccent or UITheme.Colors.HairlineSubtle),
-                targeted and 1.8 or 1.0)
-            UITheme.SetText(UI.SlotHeaders[nodeIdx], hdrStr)
-            UITheme.SetTextColor(UI.SlotHeaders[nodeIdx], targeted and UITheme.Colors.Gold or slotAccent)
-            UITheme.SetText(UI.SlotNames[nodeIdx], valStr)
-            UITheme.SetTextColor(UI.SlotNames[nodeIdx], targeted and UITheme.Colors.TextPrimary or UITheme.Colors.TextSecondary)
-
-            if UObjectUtils.IsValid(UI.SlotIconBoxes[nodeIdx]) and UObjectUtils.IsValid(UI.SlotIcons[nodeIdx]) then
-                local iconInfo, defNeeded = nil, false
-                if slotDef then iconInfo, defNeeded = UITheme.ResolveDefinitionIcon(slotDef) end
-                if defNeeded then needsIconWarmup = true end
-                if iconInfo and UITheme.ApplyIconToImage(UI.SlotIcons[nodeIdx], iconInfo) then
-                    pcall(function() UI.SlotIconBoxes[nodeIdx]:SetVisibility(0) end)
-                else
-                    pcall(function() UI.SlotIconBoxes[nodeIdx]:SetVisibility(1) end)
-                end
-            end
-        end
-    elseif showFilterBar then
-        local subCount = #State.SubLabels
-        local pillCharLimit = (subCount <= 3) and 12 or 9
-        UITheme.SetTextColor(UI.SubPrevText, subCount > 1 and UITheme.Colors.Cyan or UITheme.Colors.TextMuted)
-        UITheme.SetTextColor(UI.SubNextText, subCount > 1 and UITheme.Colors.Cyan or UITheme.Colors.TextMuted)
-        for p = 1, MAX_SUB_PILLS do
-            local lbl = State.SubLabels[p]
-            if lbl and UObjectUtils.IsValid(UI.SubPillWraps[p]) then
-                pcall(function() UI.SubPillWraps[p]:SetVisibility(0) end)
-                local isActive = (p == State.SubIndex)
-                UITheme.SetText(UI.SubPillTexts[p], UITheme.Truncate(lbl, pillCharLimit))
-                if isActive then
-                    UITheme.SetFill(UI.SubPillCards[p], tabAccent)
-                    UITheme.SetOutlineColor(UI.SubPillCards[p], UITheme.Colors.Gold, 1.3)
-                    UITheme.SetTextColor(UI.SubPillTexts[p], UITheme.Colors.TextDark)
-                else
-                    UITheme.SetFill(UI.SubPillCards[p], UITheme.Colors.SurfaceRaised)
-                    UITheme.SetOutlineColor(UI.SubPillCards[p], UITheme.Colors.HairlineSubtle, 0.8)
-                    UITheme.SetTextColor(UI.SubPillTexts[p], UITheme.Colors.TextSecondary)
-                end
-            elseif UObjectUtils.IsValid(UI.SubPillWraps[p]) then
-                pcall(function() UI.SubPillWraps[p]:SetVisibility(1) end)
-            end
-        end
-    end
-
-    for r = 1, VISIBLE_ROWS do
-        local idx = State.WindowStart + r - 1
-        local item = State.Items[idx]
-        if item then
-            pcall(function() UI.RowBoxes[r]:SetVisibility(0) end)
-            local sel = (idx == State.SelectedIndex)
-
-            UITheme.SetText(UI.RowNames[r], UITheme.Truncate(item.Name or "", 44))
-            if UObjectUtils.IsValid(UI.RowIconBoxes[r]) and UObjectUtils.IsValid(UI.RowIcons[r]) then
-                local iconInfo, defNeeded = nil, false
-                if item.IconDef then
-                    iconInfo, defNeeded = UITheme.ResolveDefinitionIcon(item.IconDef)
-                    if defNeeded then needsIconWarmup = true end
-                end
-                if iconInfo and UITheme.ApplyIconToImage(UI.RowIcons[r], iconInfo) then
-                    pcall(function() UI.RowIconBoxes[r]:SetVisibility(0) end)
-                else
-                    pcall(function() UI.RowIconBoxes[r]:SetVisibility(1) end)
-                end
-            end
-
-            if sel then
-                UITheme.SetFill(UI.RowCards[r], UITheme.Colors.SurfaceSelected)
-                UITheme.SetOutlineColor(UI.RowCards[r], UITheme.Colors.Gold, 1.8)
-                UITheme.SetFill(UI.RowBars[r], tabAccent)
-                UITheme.SetTextColor(UI.RowNames[r], UITheme.Colors.TextPrimary)
-            elseif item.IsEquipped then
-                UITheme.SetFill(UI.RowCards[r], UITheme.Colors.SurfaceEquipped)
-                UITheme.SetOutlineColor(UI.RowCards[r], UITheme.Colors.EmeraldSoft, 1.1)
-                UITheme.SetFill(UI.RowBars[r], UITheme.Colors.Emerald)
-                UITheme.SetTextColor(UI.RowNames[r], UITheme.Colors.TextPrimary)
-            elseif item.HasConflict then
-                UITheme.SetFill(UI.RowCards[r], UITheme.Colors.SurfaceConflict)
-                UITheme.SetOutlineColor(UI.RowCards[r], UITheme.Colors.AmberSoft, 1.0)
-                UITheme.SetFill(UI.RowBars[r], UITheme.Colors.Amber)
-                UITheme.SetTextColor(UI.RowNames[r], UITheme.Colors.TextSecondary)
-            else
-                UITheme.SetFill(UI.RowCards[r], UITheme.Colors.SurfaceCard)
-                UITheme.SetOutlineColor(UI.RowCards[r], UITheme.Colors.HairlineSubtle, 1.0)
-                UITheme.SetFill(UI.RowBars[r], UITheme.Colors.Transparent)
-                UITheme.SetTextColor(UI.RowNames[r], UITheme.Colors.TextSecondary)
-            end
-
-            if item.PillText and item.PillText ~= "" then
-                pcall(function() UI.RowPillBgs[r]:SetVisibility(0) end)
-                UITheme.SetFill(UI.RowPillBgs[r], item.PillBg or UITheme.Colors.CyanSoft)
-                UITheme.SetTextColor(UI.RowPillTexts[r], item.PillFg or UITheme.Colors.Cyan)
-                UITheme.SetText(UI.RowPillTexts[r], item.PillText)
-            else
-                pcall(function() UI.RowPillBgs[r]:SetVisibility(1) end)
-            end
-        else
-            pcall(function() UI.RowBoxes[r]:SetVisibility(2) end)
-        end
-    end
-
-    local scrollable = (total > VISIBLE_ROWS)
-    if UObjectUtils.IsValid(UI.ScrollWrap) then
-        pcall(function() UI.ScrollWrap:SetRenderOpacity(scrollable and 1.0 or 0.35) end)
-    end
-
-    local function StyleScrollArrow(card, icon, txt, active)
-        if active then
-            UITheme.SetFill(card, UITheme.Colors.SurfaceRaised)
-            UITheme.SetOutlineColor(card, tabAccent, 1.3)
-            if UObjectUtils.IsValid(icon) then pcall(function() icon:SetColorAndOpacity(UITheme.Colors.Gold) end) end
-            if UObjectUtils.IsValid(txt) then UITheme.SetTextColor(txt, UITheme.Colors.Gold) end
-        else
-            UITheme.SetFill(card, UITheme.Colors.TrackDark)
-            UITheme.SetOutlineColor(card, UITheme.Colors.HairlineSubtle, 0.8)
-            if UObjectUtils.IsValid(icon) then pcall(function() icon:SetColorAndOpacity(UITheme.Colors.TextMuted) end) end
-            if UObjectUtils.IsValid(txt) then UITheme.SetTextColor(txt, UITheme.Colors.TextMuted) end
-        end
-    end
-    StyleScrollArrow(UI.ScrollUpCard, UI.ScrollUpIcon, UI.ScrollUpText, canScrollUp)
-    StyleScrollArrow(UI.ScrollDownCard, UI.ScrollDownIcon, UI.ScrollDownText, canScrollDown)
-
-    if scrollable then
-        UITheme.SetFill(UI.ScrollThumbCard, tabAccent)
-        local thumbFrac = math.max(0.14, VISIBLE_ROWS / total)
-        local maxWin = math.max(1, total - VISIBLE_ROWS)
-        local posFrac = ((State.WindowStart - 1) / maxWin) * (1.0 - thumbFrac)
-        local afterFrac = math.max(0.001, 1.0 - posFrac - thumbFrac)
-        pcall(function() UI.ScrollBeforeSlot:SetSize({ Value = math.max(0.001, posFrac), SizeRule = 1 }) end)
-        pcall(function() UI.ScrollThumbSlot:SetSize({ Value = thumbFrac, SizeRule = 1 }) end)
-        pcall(function() UI.ScrollAfterSlot:SetSize({ Value = afterFrac, SizeRule = 1 }) end)
+    GameUI.Show(UI.Grid, isGrid)
+    GameUI.Show(UI.List, not isGrid)
+    if isGrid then
+        needsWarmup = RefreshGrid(pageStart) or needsWarmup
     else
-        UITheme.SetFill(UI.ScrollThumbCard, UITheme.Colors.HairlineSubtle)
-        pcall(function() UI.ScrollBeforeSlot:SetSize({ Value = 0.001, SizeRule = 1 }) end)
-        pcall(function() UI.ScrollThumbSlot:SetSize({ Value = 1.0, SizeRule = 1 }) end)
-        pcall(function() UI.ScrollAfterSlot:SetSize({ Value = 0.001, SizeRule = 1 }) end)
+        needsWarmup = RefreshList(pageStart, size) or needsWarmup
     end
+    UITheme.SetText(UI.Empty, (#State.Items == 0) and "Nothing to show here yet." or "")
 
-    local cur = State.Items[State.SelectedIndex]
-    if cur then
-        if UObjectUtils.IsValid(UI.DetailIconBox) and UObjectUtils.IsValid(UI.DetailIcon) then
-            local iconInfo, defNeeded = nil, false
-            if cur.IconDef then
-                iconInfo, defNeeded = UITheme.ResolveDefinitionIcon(cur.IconDef)
-                if defNeeded then needsIconWarmup = true end
-            end
-            if iconInfo and UITheme.ApplyIconToImage(UI.DetailIcon, iconInfo) then
-                pcall(function() UI.DetailIconBox:SetVisibility(0) end)
-            else
-                pcall(function() UI.DetailIconBox:SetVisibility(1) end)
-            end
-        end
-        UITheme.SetFill(UI.DetailPill, cur.TagBg or UITheme.Colors.CyanSoft)
-        UITheme.SetTextColor(UI.DetailPillText, cur.TagFg or UITheme.Colors.Cyan)
-        UITheme.SetText(UI.DetailPillText, UITheme.Truncate(cur.Tag or tabDef.Title, 18))
-        UITheme.SetText(UI.DetailTitle, UITheme.Truncate(cur.Name or "", 44))
-        UITheme.SetText(UI.DetailMeta, UITheme.Truncate(cur.Meta or "", 68))
-        UITheme.SetText(UI.DetailDesc, UITheme.Truncate(cur.Description or "", 148))
-        local actionLbl = cur.ActionLabel or "A  EQUIP"
-        if actionLbl == "EQUIPPED" then
-            UITheme.SetFill(UI.EquipCard, UITheme.Colors.EmeraldSoft)
-            UITheme.SetOutlineColor(UI.EquipCard, UITheme.Colors.Emerald, 1.2)
-            UITheme.SetTextColor(UI.EquipText, UITheme.Colors.Emerald)
-        else
-            UITheme.SetFill(UI.EquipCard, UITheme.Colors.Gold)
-            UITheme.SetOutlineColor(UI.EquipCard, UITheme.Colors.TextDark, 1.2)
-            UITheme.SetTextColor(UI.EquipText, UITheme.Colors.TextDark)
-        end
-        UITheme.SetText(UI.EquipText, actionLbl)
-    else
-        UITheme.SetText(UI.DetailPillText, tabDef.Title)
-        UITheme.SetText(UI.DetailMeta, "")
-        UITheme.SetText(UI.DetailTitle, "No Items")
-        UITheme.SetText(UI.DetailDesc, "Waiting for game catalogs to load.")
-        UITheme.SetFill(UI.EquipCard, UITheme.Colors.Gold)
-        UITheme.SetOutlineColor(UI.EquipCard, UITheme.Colors.TextDark, 1.2)
-        UITheme.SetTextColor(UI.EquipText, UITheme.Colors.TextDark)
-        UITheme.SetText(UI.EquipText, "A  EQUIP")
-    end
+    local item = State.Items[State.Cursor]
+    needsWarmup = RefreshDetails(item) or needsWarmup
+    RefreshFooter(item)
 
-    if needsIconWarmup and not IconWarmupQueued then
+    if needsWarmup and not IconWarmupQueued then
         IconWarmupQueued = true
         Scheduler.Defer("P2Menu.IconWarmup", function()
             IconWarmupQueued = false
-            if State.IsOpen then RefreshUI() end
+            if State.IsOpen then RefreshUI(true) end
         end, true)
     end
 end
@@ -1831,43 +1238,155 @@ function P2Menu.Refresh()
 end
 
 -- ============================================================================
--- OPEN / CLOSE / SCREEN MODE & STRICT P2-ONLY INPUT HANDLING
+-- ANIMATION (one cheap pass per frame while the menu is open)
 -- ============================================================================
 
-local function AttachWidgetForScreenMode(p1, p2)
-    local isShared = (not ViewportController.IsSplitScreenActive()) or (State.IsLimitedMatchMode == true)
-    local targetOwner = isShared and (UObjectUtils.IsLive(p1) and p1 or p2) or p2
-    if not EnsureBuilt(targetOwner) then return false end
+local function ApplyOpenVisuals(a)
+    if not UObjectUtils.IsValid(UI.Panel) then return end
+    local e = GameUI.EaseOutCubic(a)
+    pcall(function()
+        UI.Panel:SetRenderTransformPivot({ X = 0.5, Y = 0.5 })
+        UI.Panel:SetRenderOpacity(e)
+        UI.Panel:SetRenderTranslation({ X = 0.0, Y = 22.0 * (1.0 - e) })
+        local sc = 0.97 + 0.03 * e
+        UI.Panel:SetRenderScale({ X = sc, Y = sc })
+    end)
+    if UObjectUtils.IsValid(UI.Dim) then
+        pcall(function() UI.Dim:SetRenderOpacity(e) end)
+    end
+end
 
-    local wantedHost = isShared and "Viewport" or "PlayerScreen"
+local function FinishCloseCleanup()
+    State.IsClosing = false
+    State.OpenAnim = 0.0
+    if UObjectUtils.IsValid(UI.Widget) then
+        pcall(function() UI.Widget:SetVisibility(1) end)
+        pcall(function() UI.Widget:RemoveFromParent() end)
+    end
+end
+
+local function SelectedWidget()
+    local cat = State.Category
+    if not cat then return nil end
+    local size = PageSize()
+    local local_ = ((State.Cursor - 1) % size) + 1
+    if cat.Layout == "grid" then
+        local t = UI.Tiles[local_]
+        return t and t.Box, t
+    end
+    local r = UI.Rows[local_]
+    return r and r.Box, nil
+end
+
+function P2Menu.TickTransition(dt)
+    if not (State.IsOpen or State.IsClosing) then return end
+    local step = ((dt and dt > 0) and math.min(dt, 0.1) or 0.016)
+    local dur = math.max(0.05, tonumber(MenuCfg().OpenTransitionDuration) or 0.20)
+
+    if State.IsClosing then
+        State.OpenAnim = math.max(0.0, State.OpenAnim - step / (dur * 0.7))
+        ApplyOpenVisuals(State.OpenAnim)
+        if State.OpenAnim <= 0.0 then FinishCloseCleanup() end
+        return
+    end
+    if State.OpenAnim < 1.0 then
+        State.OpenAnim = math.min(1.0, State.OpenAnim + step / dur)
+        ApplyOpenVisuals(State.OpenAnim)
+    end
+
+    local now = os.clock()
+
+    -- Content slide after a tab, category or page change.
+    local ct = (now - State.ContentAnimAt) / 0.16
+    if ct <= 1.05 and UObjectUtils.IsValid(UI.Body) then
+        local e = GameUI.EaseOutCubic(ct)
+        pcall(function()
+            UI.Body:SetRenderTranslation({ X = 18.0 * State.ContentDir * (1.0 - e), Y = 0.0 })
+            UI.Body:SetRenderOpacity(0.35 + 0.65 * e)
+        end)
+    end
+
+    -- Selection pop and a soft pulse on the highlight.
+    local box, tile = SelectedWidget()
+    if UObjectUtils.IsValid(box) then
+        local pt = (now - State.PopAt) / 0.14
+        local sc = 1.0
+        if State.Category and State.Category.Layout == "grid" then
+            sc = (pt < 1.0) and (1.0 + 0.07 * GameUI.EaseOutBack(pt)) or 1.07
+        end
+        pcall(function() box:SetRenderScale({ X = sc, Y = sc }) end)
+        if tile and UObjectUtils.IsValid(tile.Spikes) then
+            local pulse = 0.78 + 0.22 * (0.5 + 0.5 * math.sin(now * 7.0))
+            pcall(function() tile.Spikes:SetRenderOpacity(pulse) end)
+        end
+    end
+
+    -- Strip slot pop.
+    local ci = State.CatIndex[State.TabId] or 1
+    local sw = UI.StripSlots[ci]
+    if sw and UObjectUtils.IsValid(sw.Box) then
+        local pt = (now - State.ContentAnimAt) / 0.14
+        local sc = (pt < 1.0) and (1.0 + 0.08 * GameUI.EaseOutBack(pt)) or 1.08
+        pcall(function() sw.Box:SetRenderScale({ X = sc, Y = sc }) end)
+    end
+
+    -- Equip flash on the activated tile.
+    if State.FlashIndex then
+        local ft = (now - State.FlashAt) / 0.32
+        local size = PageSize()
+        local local_ = ((State.FlashIndex - 1) % size) + 1
+        local t = UI.Tiles[local_]
+        if ft >= 1.0 then
+            if t then UITheme.SetFill(t.Flash, { R = 1, G = 1, B = 1, A = 0.0 }) end
+            State.FlashIndex = nil
+        elseif t and State.Category and State.Category.Layout == "grid" then
+            UITheme.SetFill(t.Flash, { R = 1, G = 1, B = 1, A = 0.55 * (1.0 - ft) })
+            local cs = 1.0 + 0.6 * (1.0 - GameUI.EaseOutCubic(ft))
+            pcall(function()
+                t.CheckBox:SetRenderTransformPivot({ X = 0.5, Y = 0.5 })
+                t.CheckBox:SetRenderScale({ X = cs, Y = cs })
+            end)
+        end
+    end
+end
+
+local function MarkContentChange(dir)
+    State.ContentAnimAt = os.clock()
+    State.ContentDir = (dir or 1) >= 0 and 1 or -1
+    State.PopAt = os.clock()
+end
+
+-- ============================================================================
+-- OPEN / CLOSE / SCREEN MODE
+-- ============================================================================
+
+local function AttachWidget(p1, p2)
+    local shared = State.MatchMode or (not ViewportController.IsSplitScreenActive())
+    local owner = shared and (UObjectUtils.IsLive(p1) and p1 or p2) or p2
+    if not EnsureBuilt(owner) then return false end
+
+    local wantedHost = shared and "Viewport" or "PlayerScreen"
     local inVP = false
     pcall(function() inVP = UI.Widget:IsInViewport() end)
-
     if inVP and UI.AttachedHost ~= wantedHost then
         ViewportController.RehostingGuard = true
         pcall(function() UI.Widget:RemoveFromParent() end)
         ViewportController.RehostingGuard = false
         inVP = false
     end
-
     if not inVP then
         ViewportController.RehostingGuard = true
-        if isShared then
+        if shared then
             pcall(function() UI.Widget:AddToViewport(9940) end)
         else
             local okAdd, added = pcall(function() return UI.Widget:AddToPlayerScreen(60) end)
-            if not (okAdd and added) then
-                pcall(function() UI.Widget:AddToViewport(9940) end)
-            end
+            if not (okAdd and added) then pcall(function() UI.Widget:AddToViewport(9940) end) end
         end
         ViewportController.RehostingGuard = false
         UI.AttachedHost = wantedHost
     end
-
     UpdatePanelAnchors()
-    local menuCfg = Config.P2Menu or {}
-    local visMode = (menuCfg.ShowMouseCursor == true) and 0 or 3
-    pcall(function() UI.Widget:SetVisibility(visMode) end)
+    pcall(function() UI.Widget:SetVisibility(3) end)
     return true
 end
 
@@ -1876,7 +1395,7 @@ function P2Menu.OnScreenModeChanged()
     SessionManager.RefreshControllers()
     local p1, p2 = SessionManager.GetP1(), SessionManager.GetP2()
     if p2 then
-        AttachWidgetForScreenMode(p1, p2)
+        AttachWidget(p1, p2)
         RefreshUI()
     end
 end
@@ -1892,8 +1411,7 @@ local function SetPauseAndMusicForMenu(shouldPause)
                     if UObjectUtils.IsValid(sc) then
                         local okP, playing = pcall(function() return sc:IsSongPlaying() end)
                         if okP and playing == true then
-                            local okPause = pcall(function() sc:PauseSong() end)
-                            if okPause then
+                            if pcall(function() sc:PauseSong() end) then
                                 State.PausedSongComps[#State.PausedSongComps + 1] = sc
                             end
                         end
@@ -1913,105 +1431,64 @@ local function SetPauseAndMusicForMenu(shouldPause)
             local gs, world = UObjectUtils.GetGameplayStatics(), UObjectUtils.GetWorld()
             if gs and world then pcall(function() gs:SetGamePaused(world, true) end) end
         end
-    else
-        local wasPaused = State.PausedGameForMenu
-        State.PausedGameForMenu = false
-        if not wasPaused then return end
+        return
+    end
 
-        local pausedList = State.PausedSongComps or {}
-        State.PausedSongComps = {}
-        for _, sc in ipairs(pausedList) do
-            if UObjectUtils.IsValid(sc) then
-                pcall(function() sc:ResumeSong() end)
-            end
-        end
+    local wasPaused = State.PausedGameForMenu
+    State.PausedGameForMenu = false
+    if not wasPaused then return end
 
+    local pausedList = State.PausedSongComps or {}
+    State.PausedSongComps = {}
+    for _, sc in ipairs(pausedList) do
+        if UObjectUtils.IsValid(sc) then pcall(function() sc:ResumeSong() end) end
+    end
+    pcall(function()
+        local sub = FindFirstOf("PagodaGamePauseSubsystem")
+        if UObjectUtils.IsValid(sub) and sub:IsPaused() then sub:SetIsPaused(false) end
+    end)
+    local gs, world = UObjectUtils.GetGameplayStatics(), UObjectUtils.GetWorld()
+    if gs and world then
         pcall(function()
-            local sub = FindFirstOf("PagodaGamePauseSubsystem")
-            if UObjectUtils.IsValid(sub) and sub:IsPaused() then
-                sub:SetIsPaused(false)
-            end
+            if gs:IsGamePaused(world) then gs:SetGamePaused(world, false) end
         end)
-        local gs, world = UObjectUtils.GetGameplayStatics(), UObjectUtils.GetWorld()
-        if gs and world then
-            pcall(function()
-                if gs:IsGamePaused(world) then gs:SetGamePaused(world, false) end
-            end)
-        end
+    end
 
-        Scheduler.Delay(90, "P2Menu.PostUnpauseSync", function()
-            if not SessionManager.IsSafeForGameplayHooks() then return end
-            SessionManager.RefreshControllers()
-            local p2Pawn = SessionManager.GetP2Pawn()
-            if p2Pawn then CharacterApplier.ReassertMeshOnly(p2Pawn) end
-            if not InputRouting.IsAnyNativeMenuOpen() then
-                InputRouting.RestoreInputForAllPlayers()
-            end
-            if Callbacks.SyncHUD then UObjectUtils.SafeCall("P2Menu.PostResumeHUD", Callbacks.SyncHUD) end
-        end, true)
+    Scheduler.Delay(90, "P2Menu.PostUnpauseSync", function()
+        if not SessionManager.IsSafeForGameplayHooks() then return end
+        SessionManager.RefreshControllers()
+        local p2Pawn = SessionManager.GetP2Pawn()
+        if p2Pawn then CharacterApplier.ReassertMeshOnly(p2Pawn) end
+        if not InputRouting.IsAnyNativeMenuOpen() then
+            InputRouting.RestoreInputForAllPlayers()
+        end
+        if Callbacks.SyncHUD then UObjectUtils.SafeCall("P2Menu.PostResumeHUD", Callbacks.SyncHUD) end
+    end, true)
+end
+
+-- Accepts tab ids ("style", "skills", ...) or the old tab numbers, and a category id or number.
+local function ResolveOpenTarget(tab, sub)
+    local tabId = nil
+    if type(tab) == "number" then tabId = LEGACY_TAB_IDS[tab] end
+    if type(tab) == "string" then tabId = tab end
+    if not tabId then return end
+    State.TabId = tabId
+    if type(sub) == "string" then
+        local strip = BuildStrip(tabId)
+        for i, e in ipairs(strip) do
+            if e.Id == sub then State.CatIndex[tabId] = i; break end
+        end
+    elseif type(sub) == "number" and sub >= 1 then
+        State.CatIndex[tabId] = sub
     end
 end
 
-function P2Menu.Open(initialTab, initialSub)
-    local menuCfg = Config.P2Menu or {}
-    if menuCfg.Enabled == false then return false end
-    if InputRouting.IsAnyNativeMenuOpen() then return false end
-
-    SessionManager.RefreshControllers()
-    local p1, p2, p2Pawn = SessionManager.GetP1(), SessionManager.GetP2(), SessionManager.GetP2Pawn()
-    if not (p2 and p2Pawn) then
-        if Callbacks.Notify then
-            Callbacks.Notify("Connect Player 2 first (F6 or L3+R3) to open Player 2 Menu", "Warning")
-        end
-        return false
-    end
-
-    local inDiveBar = UObjectUtils.IsInDiveBar(p1)
-    if menuCfg.RestrictToDiveBar == true and not inDiveBar then
-        if Callbacks.Notify then
-            Callbacks.Notify("Player 2 Menu is restricted to the Dive Bar in config.", "Warning")
-        end
-        return false
-    end
-
-    ProfileStore.EnsureP2Initialized(function() return PlayerStateIsolation.CaptureP1Snapshot(p1) end)
-    if #CharacterApplier.List == 0 then CharacterApplier.ScanAll() end
-
-    State.IsLimitedMatchMode = (not inDiveBar)
-    if type(initialTab) == "number" and initialTab >= 1 and initialTab <= #TAB_DEFS then
-        State.TabIndex = initialTab
-        State.SubIndex = (type(initialSub) == "number" and initialSub >= 1) and initialSub or 1
-        State.SelectedIndex = 1
-        State.WindowStart = 1
-    end
-    if State.IsLimitedMatchMode and State.TabIndex ~= 1 and State.TabIndex ~= 2 and State.TabIndex ~= 5 then
-        State.TabIndex = 1
-        State.SubIndex = 1
-        State.SelectedIndex = 1
-        State.WindowStart = 1
-    elseif State.IsLimitedMatchMode and State.TabIndex == 1 then
-        State.SubIndex = 1
-    end
-
-    if not AttachWidgetForScreenMode(p1, p2) then
-        return false
-    end
-
-    State.IsOpen = true
-    State.IsClosing = false
-    State.AnimProgress = 0.0
-    State.OpenedAt = os.clock()
-
-    if State.IsLimitedMatchMode then
-        SetPauseAndMusicForMenu(true)
-    end
-
-    ApplyTransitionVisuals(0.0)
-
-    PrevInputs, HoldNextRepeat, PrevButtons = {}, {}, {}
+local function SeedInputEdges()
+    PrevInputs, HoldNextRepeat = {}, {}
     for _, k in ipairs({
-        "Gamepad_Special_Left", "Gamepad_FaceButton_Bottom", "Gamepad_FaceButton_Right",
-        "Gamepad_LeftShoulder", "Gamepad_RightShoulder", "Gamepad_LeftTrigger", "Gamepad_RightTrigger",
+        "Gamepad_Special_Left", "Gamepad_Special_Right", "Gamepad_FaceButton_Bottom", "Gamepad_FaceButton_Right",
+        "Gamepad_FaceButton_Top", "Gamepad_LeftShoulder", "Gamepad_RightShoulder",
+        "Gamepad_LeftTrigger", "Gamepad_RightTrigger",
         "Gamepad_DPad_Up", "Gamepad_DPad_Down", "Gamepad_DPad_Left", "Gamepad_DPad_Right",
         "StickUp", "StickDown", "StickLeft", "StickRight",
         "Enter", "BackSpace", "Escape",
@@ -2019,26 +1496,65 @@ function P2Menu.Open(initialTab, initialSub)
         PrevInputs["P2:" .. k] = true
         PrevInputs["KB:" .. k] = true
     end
+end
 
+function P2Menu.Open(initialTab, initialSub)
+    local menuCfg = MenuCfg()
+    if menuCfg.Enabled == false then return false end
+    if InputRouting.IsAnyNativeMenuOpen() then return false end
+
+    SessionManager.RefreshControllers()
+    local p1, p2, p2Pawn = SessionManager.GetP1(), SessionManager.GetP2(), SessionManager.GetP2Pawn()
+    if not (p2 and p2Pawn) then
+        if Callbacks.Notify then Callbacks.Notify("Connect Player 2 first (F6, or L3 + R3 on a pad)", "Warning") end
+        return false
+    end
+
+    local inDiveBar = UObjectUtils.IsInDiveBar(p1)
+    if menuCfg.RestrictToDiveBar == true and not inDiveBar then
+        if Callbacks.Notify then Callbacks.Notify("Player 2's menu only opens in the Dive Bar (see config).", "Warning") end
+        return false
+    end
+
+    ProfileStore.EnsureP2Initialized(function() return PlayerStateIsolation.CaptureP1Snapshot(p1) end)
+    if #CharacterApplier.List == 0 then CharacterApplier.ScanAll() end
+
+    State.MatchMode = (not inDiveBar)
+    ResolveOpenTarget(initialTab, initialSub)
+    if not TabAllowed(State.TabId) then State.TabId = "style" end
+
+    if not AttachWidget(p1, p2) then return false end
+
+    State.IsOpen = true
+    State.IsClosing = false
+    State.OpenAnim = 0.0
+    State.OpenedAt = os.clock()
+    State.ConfirmIndex = nil
+    if State.MatchMode then SetPauseAndMusicForMenu(true) end
+
+    ApplyOpenVisuals(0.0)
+    SeedInputEdges()
     InputRouting.SetPlayerInputLock(p2, "LocalCoop.P2MenuOpen", true)
     if Callbacks.SyncHUD then UObjectUtils.SafeCall("P2Menu.OpenHUD", Callbacks.SyncHUD) end
-    RefreshUI()
-    UITheme.PlayUISound("Open", menuCfg.EnableMenuAudio ~= false)
+
+    State.NeedCatalog = true
+    RebuildModel(true)
+    MarkContentChange(1)
+    RefreshUI(true)
+    Sound("Open")
     return true
 end
 
 function P2Menu.Close(immediate)
     if not State.IsOpen and not State.IsClosing then return end
-    local menuCfg = Config.P2Menu or {}
     State.IsOpen = false
-    State.IsLimitedMatchMode = false
+    State.MatchMode = false
+    State.ConfirmIndex = nil
     IconWarmupQueued = false
-    UITheme.PlayUISound("Close", menuCfg.EnableMenuAudio ~= false)
+    Sound("Close")
 
     local p2 = SessionManager.GetP2()
-    if p2 then
-        InputRouting.SetPlayerInputLock(p2, "LocalCoop.P2MenuOpen", false)
-    end
+    if p2 then InputRouting.SetPlayerInputLock(p2, "LocalCoop.P2MenuOpen", false) end
     SetPauseAndMusicForMenu(false)
     if Callbacks.SaveProfile then UObjectUtils.SafeCall("P2Menu.Save", Callbacks.SaveProfile) end
     if Callbacks.SyncHUD then UObjectUtils.SafeCall("P2Menu.CloseHUD", Callbacks.SyncHUD) end
@@ -2050,96 +1566,199 @@ function P2Menu.Close(immediate)
     end
 end
 
-function P2Menu.Toggle(tabIdx)
+function P2Menu.Toggle(tab)
     if State.IsOpen then
-        if tabIdx and State.TabIndex ~= tabIdx then
-            P2Menu.SelectTab(tabIdx)
+        local tabId = (type(tab) == "number") and LEGACY_TAB_IDS[tab] or tab
+        if tabId and tabId ~= State.TabId then
+            P2Menu.SelectTab(tabId)
             return true
         end
         P2Menu.Close(false)
         return false
     end
-    return P2Menu.Open(tabIdx or State.TabIndex or 1)
+    return P2Menu.Open(tab)
+end
+
+-- ============================================================================
+-- NAVIGATION
+-- ============================================================================
+
+function P2Menu.SelectTab(tab)
+    local tabId = (type(tab) == "number") and LEGACY_TAB_IDS[tab] or tab
+    if not (tabId and TabAllowed(tabId)) then return end
+    if tabId == State.TabId then return end
+    local dir = (TabIndexOf(tabId) >= TabIndexOf(State.TabId)) and 1 or -1
+    State.TabId = tabId
+    State.ConfirmIndex = nil
+    State.NeedCatalog = true
+    RebuildModel(true)
+    MarkContentChange(dir)
+    Sound("Tab")
+    RefreshUI(true)
 end
 
 function P2Menu.StepTab(delta)
-    if not State.IsLimitedMatchMode then
-        P2Menu.SelectTab(State.TabIndex + delta)
-        return
+    local n = #TABS
+    local idx = TabIndexOf(State.TabId)
+    for _ = 1, n do
+        idx = ((idx - 1 + delta) % n) + 1
+        if TabAllowed(TABS[idx].Id) then break end
     end
-    local pos = 1
-    for idx, t in ipairs(LIMITED_TABS) do
-        if t == State.TabIndex then pos = idx; break end
-    end
-    local nextPos = ((pos - 1 + delta) % #LIMITED_TABS) + 1
-    P2Menu.SelectTab(LIMITED_TABS[nextPos])
-end
-
-function P2Menu.SelectTab(tabIdx)
-    local menuCfg = Config.P2Menu or {}
-    if State.IsLimitedMatchMode then
-        if tabIdx ~= 1 and tabIdx ~= 2 and tabIdx ~= 5 then
-            tabIdx = 1
-        end
-    else
-        if tabIdx < 1 then tabIdx = #TAB_DEFS end
-        if tabIdx > #TAB_DEFS then tabIdx = 1 end
-    end
-    State.TabIndex = tabIdx
-    State.SubIndex = 1
-    State.SelectedIndex = 1
-    State.WindowStart = 1
-    UITheme.PlayUISound("Tab", menuCfg.EnableMenuAudio ~= false)
-    RefreshUI()
+    P2Menu.SelectTab(TABS[idx].Id)
 end
 
 function P2Menu.SelectSub(subIdx)
-    local menuCfg = Config.P2Menu or {}
-    local n = #State.SubLabels
-    if n <= 0 then return end
-    if subIdx < 1 then subIdx = 1 end
-    if subIdx > n then subIdx = n end
-    State.SubIndex = subIdx
-    State.SelectedIndex = 1
-    State.WindowStart = 1
-    UITheme.PlayUISound("Tab", menuCfg.EnableMenuAudio ~= false)
-    RefreshUI()
+    local n = #State.Strip
+    if n <= 1 then return end
+    subIdx = math.max(1, math.min(n, subIdx))
+    local cur = State.CatIndex[State.TabId] or 1
+    if subIdx == cur then return end
+    State.CatIndex[State.TabId] = subIdx
+    State.ConfirmIndex = nil
+    RebuildModel(true)
+    MarkContentChange(subIdx > cur and 1 or -1)
+    Sound("Category")
+    RefreshUI(true)
 end
 
 function P2Menu.ChangeSub(delta)
-    local menuCfg = Config.P2Menu or {}
-    local n = #State.SubLabels
+    local n = #State.Strip
     if n <= 1 then return end
-    State.SubIndex = ((State.SubIndex - 1 + delta) % n) + 1
-    State.SelectedIndex = 1
-    State.WindowStart = 1
-    UITheme.PlayUISound("Tab", menuCfg.EnableMenuAudio ~= false)
-    RefreshUI()
+    local cur = State.CatIndex[State.TabId] or 1
+    P2Menu.SelectSub(((cur - 1 + delta) % n) + 1)
+end
+
+local function SetCursor(idx, pageChanged, dir)
+    local n = #State.Items
+    if n == 0 then return end
+    idx = math.max(1, math.min(n, idx))
+    if idx == State.Cursor then return end
+    State.Cursor = idx
+    State.ConfirmIndex = nil
+    State.PopAt = os.clock()
+    if pageChanged then
+        MarkContentChange(dir)
+        Sound("Category")
+    else
+        Sound((State.Category and State.Category.Layout == "grid") and "Hover" or "ListHover")
+    end
+    RefreshUI(true)
+end
+
+-- dx/dy in grid cells; lists move vertically and use left/right for values or pages.
+function P2Menu.Navigate(dx, dy)
+    local n = #State.Items
+    if n == 0 then return end
+    local cat = State.Category
+    local size = PageSize()
+    local cur = State.Cursor
+    local page = CurrentPage()
+    local pages = PageCount()
+
+    if cat and cat.Layout == "grid" then
+        local li = (cur - 1) % size
+        local col, row = li % GRID_COLS, math.floor(li / GRID_COLS)
+        if dx ~= 0 then
+            if dx > 0 then
+                if col < GRID_COLS - 1 and cur + 1 <= n then
+                    SetCursor(cur + 1)
+                elseif page < pages then
+                    SetCursor(page * size + row * GRID_COLS + 1, true, 1)
+                end
+            else
+                if col > 0 then
+                    SetCursor(cur - 1)
+                elseif page > 1 then
+                    SetCursor((page - 2) * size + row * GRID_COLS + GRID_COLS, true, -1)
+                end
+            end
+        elseif dy ~= 0 then
+            if dy > 0 then
+                if row < GRID_ROWS - 1 then
+                    local target = cur + GRID_COLS
+                    local rowStart = (page - 1) * size + (row + 1) * GRID_COLS + 1
+                    if target <= n then SetCursor(target)
+                    elseif rowStart <= n then SetCursor(n) end
+                end
+            elseif row > 0 then
+                SetCursor(cur - GRID_COLS)
+            end
+        end
+        return
+    end
+
+    if dy ~= 0 then
+        local target = cur + (dy > 0 and 1 or -1)
+        if target > n then target = 1 elseif target < 1 then target = n end
+        local newPage = math.ceil(target / size)
+        SetCursor(target, newPage ~= page, (target > cur) and 1 or -1)
+        return
+    end
+    if dx ~= 0 then
+        local item = State.Items[cur]
+        if item and item.OnStep then
+            UObjectUtils.SafeCall("P2Menu.Step", item.OnStep, dx > 0 and 1 or -1)
+            Sound(item.Sound or "Option")
+            if Callbacks.SaveProfile then UObjectUtils.SafeCall("P2Menu.Save", Callbacks.SaveProfile) end
+            RefreshUI()
+            if item.RefreshDelay then NotifyLater() end
+        elseif pages > 1 then
+            local newPage = page + (dx > 0 and 1 or -1)
+            if newPage >= 1 and newPage <= pages then
+                local li = (cur - 1) % size
+                SetCursor((newPage - 1) * size + li + 1, true, dx)
+            end
+        end
+    end
 end
 
 function P2Menu.MoveCursor(delta)
-    local menuCfg = Config.P2Menu or {}
-    local n = #State.Items
-    if n <= 0 then return end
-    State.SelectedIndex = ((State.SelectedIndex - 1 + delta) % n) + 1
-    UITheme.PlayUISound("Hover", menuCfg.EnableMenuAudio ~= false)
-    RefreshUI()
+    P2Menu.Navigate(0, delta)
 end
 
 function P2Menu.ActivateSelected()
-    local menuCfg = Config.P2Menu or {}
     local now = os.clock()
-    if (now - State.LastActivateAt) < 0.22 then return false end
+    if (now - State.LastActivateAt) < 0.18 then return false end
     State.LastActivateAt = now
-    local item = State.Items[State.SelectedIndex]
-    if item and type(item.OnActivate) == "function" then
-        UITheme.PlayUISound("Confirm", menuCfg.EnableMenuAudio ~= false)
+    local item = State.Items[State.Cursor]
+    if not item then return false end
+
+    if item.OnStep then
+        UObjectUtils.SafeCall("P2Menu.Step", item.OnStep, 1)
+        Sound(item.Sound or "Option")
+    elseif item.OnActivate then
+        if item.Kind == "danger" and not (State.ConfirmIndex == State.Cursor and now < State.ConfirmUntil) then
+            State.ConfirmIndex = State.Cursor
+            State.ConfirmUntil = now + 2.5
+            Sound("Denied")
+            RefreshUI()
+            return true
+        end
+        State.ConfirmIndex = nil
+        Sound(item.Sound or "Confirm")
         UObjectUtils.SafeCall("P2Menu.Activate", item.OnActivate)
-        if Callbacks.SaveProfile then UObjectUtils.SafeCall("P2Menu.Save", Callbacks.SaveProfile) end
-        RefreshUI()
-        return true
+        State.FlashIndex = State.Cursor
+        State.FlashAt = now
+    else
+        Sound("Denied")
+        return false
     end
-    return false
+    if Callbacks.SaveProfile then UObjectUtils.SafeCall("P2Menu.Save", Callbacks.SaveProfile) end
+    if State.IsOpen then
+        RefreshUI()
+        if item.RefreshDelay then NotifyLater() end
+    end
+    return true
+end
+
+function P2Menu.RunContextAction()
+    local ctx = State.Context
+    if not (ctx and ctx.Fn) then return false end
+    Sound("Confirm")
+    UObjectUtils.SafeCall("P2Menu.Context", ctx.Fn)
+    if Callbacks.SaveProfile then UObjectUtils.SafeCall("P2Menu.Save", Callbacks.SaveProfile) end
+    if State.IsOpen then RefreshUI() end
+    return true
 end
 
 function P2Menu.OnWorldChanged()
@@ -2152,21 +1771,21 @@ function P2Menu.OnWorldChanged()
 end
 
 -- ============================================================================
--- SINGLE AUTHORITATIVE P2-ONLY INPUT POLLING (DEADZONE + AXIS DOMINANCE)
+-- INPUT (Player 2's controller only)
 -- ============================================================================
 
 local function EvalDigitalEdge(keyId, isDown, now, allowRepeat)
     local was = (PrevInputs[keyId] == true)
     PrevInputs[keyId] = (isDown == true)
     if isDown and not was then
-        if allowRepeat then HoldNextRepeat[keyId] = now + 0.32 end
+        if allowRepeat then HoldNextRepeat[keyId] = now + 0.34 end
         return true
     elseif isDown and was and allowRepeat then
-        if now >= (HoldNextRepeat[keyId] or (now + 0.32)) then
-            HoldNextRepeat[keyId] = now + 0.11
+        if now >= (HoldNextRepeat[keyId] or (now + 0.34)) then
+            HoldNextRepeat[keyId] = now + 0.09
             return true
         end
-    else
+    elseif not isDown then
         HoldNextRepeat[keyId] = nil
     end
     return false
@@ -2179,29 +1798,29 @@ local function KeyEdge(pc, prefix, keyName, now, allowRepeat)
     return EvalDigitalEdge(prefix .. ":" .. keyName, down, now, allowRepeat)
 end
 
-local function ReadStickAxes(p2Ctrl)
-    local lx, ly = 0.0, 0.0
-    pcall(function()
-        lx = tonumber(p2Ctrl:GetInputAnalogKeyState(GetKeyStruct("Gamepad_LeftX"))) or 0.0
-        ly = tonumber(p2Ctrl:GetInputAnalogKeyState(GetKeyStruct("Gamepad_LeftY"))) or 0.0
-    end)
-    return lx, ly
+local function ReadAxis(pc, key)
+    local v = 0.0
+    pcall(function() v = tonumber(pc:GetInputAnalogKeyState(GetKeyStruct(key))) or 0.0 end)
+    return v
 end
 
-local function BtnClicked(key, btn)
-    if not UObjectUtils.IsValid(btn) then return false end
-    local pressed = false
-    pcall(function() pressed = (btn:IsPressed() == true) end)
-    local was = (PrevButtons[key] == true)
-    PrevButtons[key] = pressed
-    return pressed and not was
+local function SpinPreview(p2)
+    if not (State.TabId == "style" or State.TabId == "dances") then return end
+    local rx = ReadAxis(p2, "Gamepad_RightX")
+    if math.abs(rx) < 0.30 then return end
+    pcall(function()
+        local pawn = SessionManager.GetP2Pawn()
+        if not pawn then return end
+        local r = pawn:K2_GetActorRotation()
+        r.Yaw = r.Yaw + rx * 4.0
+        pawn:K2_SetActorRotation(r, false)
+    end)
 end
 
 function P2Menu.TickInput(now)
     if not State.IsOpen then return end
-
     local p1, p2 = SessionManager.GetP1(), SessionManager.GetP2()
-    local menuCfg = Config.P2Menu or {}
+    local menuCfg = MenuCfg()
     local inCfg = Config.Input or {}
 
     if not UObjectUtils.IsGameplayWorld()
@@ -2220,134 +1839,59 @@ function P2Menu.TickInput(now)
         return
     end
 
-    -- 360-degree Right Stick preview spin on P2's Pawn ONLY
-    pcall(function()
-        local p2Pawn = SessionManager.GetP2Pawn()
-        if p2Pawn then
-            local rx = 0.0
-            pcall(function() rx = tonumber(p2:GetInputAnalogKeyState(GetKeyStruct("Gamepad_RightX"))) or 0.0 end)
-            local spin = 0.0
-            if math.abs(rx) > 0.35 then
-                spin = rx * 3.8
-            elseif p2:IsInputKeyDown(GetKeyStruct("Gamepad_RightStick_Left")) then
-                spin = -3.4
-            elseif p2:IsInputKeyDown(GetKeyStruct("Gamepad_RightStick_Right")) then
-                spin = 3.4
-            end
-            if spin ~= 0.0 then
-                local r = p2Pawn:K2_GetActorRotation()
-                r.Yaw = r.Yaw + spin
-                p2Pawn:K2_SetActorRotation(r, false)
-            end
-        end
-    end)
+    SpinPreview(p2)
 
-    -- Poll P2's PlayerController exclusively.
     local toggleKey = inCfg.GamepadMenuToggleKey or "Gamepad_Special_Left"
-    if KeyEdge(p2, "P2", "Gamepad_FaceButton_Right", now, false)
-        or KeyEdge(p2, "P2", toggleKey, now, false) then
+    if KeyEdge(p2, "P2", "Gamepad_FaceButton_Right", now, false) or KeyEdge(p2, "P2", toggleKey, now, false) then
         P2Menu.Close(false)
         return
     end
-    if KeyEdge(p2, "P2", "Gamepad_LeftShoulder", now, false) then
-        P2Menu.StepTab(-1)
-        return
-    end
-    if KeyEdge(p2, "P2", "Gamepad_RightShoulder", now, false) then
-        P2Menu.StepTab(1)
-        return
-    end
+    if KeyEdge(p2, "P2", "Gamepad_LeftShoulder", now, false) then P2Menu.StepTab(-1); return end
+    if KeyEdge(p2, "P2", "Gamepad_RightShoulder", now, false) then P2Menu.StepTab(1); return end
+    if KeyEdge(p2, "P2", "Gamepad_LeftTrigger", now, false) then P2Menu.ChangeSub(-1); return end
+    if KeyEdge(p2, "P2", "Gamepad_RightTrigger", now, false) then P2Menu.ChangeSub(1); return end
 
-    -- Deadzone (0.55) + 1.4x axis dominance on Left Stick so diagonals never misfire
-    local lx, ly = ReadStickAxes(p2)
+    local lx, ly = ReadAxis(p2, "Gamepad_LeftX"), ReadAxis(p2, "Gamepad_LeftY")
     local stickUp = (ly > 0.55) and (math.abs(ly) > math.abs(lx) * 1.4)
     local stickDown = (ly < -0.55) and (math.abs(ly) > math.abs(lx) * 1.4)
     local stickLeft = (lx < -0.55) and (math.abs(lx) > math.abs(ly) * 1.4)
     local stickRight = (lx > 0.55) and (math.abs(lx) > math.abs(ly) * 1.4)
 
-    if KeyEdge(p2, "P2", "Gamepad_DPad_Up", now, true) or EvalDigitalEdge("P2:StickUp", stickUp, now, true) then
-        P2Menu.MoveCursor(-1)
-        return
-    end
-    if KeyEdge(p2, "P2", "Gamepad_DPad_Down", now, true) or EvalDigitalEdge("P2:StickDown", stickDown, now, true) then
-        P2Menu.MoveCursor(1)
-        return
-    end
-    if KeyEdge(p2, "P2", "Gamepad_DPad_Left", now, true)
-        or KeyEdge(p2, "P2", "Gamepad_LeftTrigger", now, false)
-        or EvalDigitalEdge("P2:StickLeft", stickLeft, now, true) then
-        P2Menu.ChangeSub(-1)
-        return
-    end
-    if KeyEdge(p2, "P2", "Gamepad_DPad_Right", now, true)
-        or KeyEdge(p2, "P2", "Gamepad_RightTrigger", now, false)
-        or EvalDigitalEdge("P2:StickRight", stickRight, now, true) then
-        P2Menu.ChangeSub(1)
-        return
-    end
-    if KeyEdge(p2, "P2", "Gamepad_FaceButton_Bottom", now, false) then
-        P2Menu.ActivateSelected()
-        return
-    end
+    local up = KeyEdge(p2, "P2", "Gamepad_DPad_Up", now, true)
+    local upS = EvalDigitalEdge("P2:StickUp", stickUp, now, true)
+    local down = KeyEdge(p2, "P2", "Gamepad_DPad_Down", now, true)
+    local downS = EvalDigitalEdge("P2:StickDown", stickDown, now, true)
+    local left = KeyEdge(p2, "P2", "Gamepad_DPad_Left", now, true)
+    local leftS = EvalDigitalEdge("P2:StickLeft", stickLeft, now, true)
+    local right = KeyEdge(p2, "P2", "Gamepad_DPad_Right", now, true)
+    local rightS = EvalDigitalEdge("P2:StickRight", stickRight, now, true)
 
-    -- Optional keyboard fallback ONLY when explicitly enabled (OFF by default -> zero P1 bleed)
+    if up or upS then P2Menu.Navigate(0, -1); return end
+    if down or downS then P2Menu.Navigate(0, 1); return end
+    if left or leftS then P2Menu.Navigate(-1, 0); return end
+    if right or rightS then P2Menu.Navigate(1, 0); return end
+
+    if KeyEdge(p2, "P2", "Gamepad_FaceButton_Bottom", now, false) then P2Menu.ActivateSelected(); return end
+    if KeyEdge(p2, "P2", "Gamepad_FaceButton_Top", now, false) then P2Menu.RunContextAction(); return end
+
+    -- Keyboard fallback, off by default so P1's keyboard never drives P2's menu.
     if menuCfg.AllowKeyboardNavigation == true and p1 then
         if KeyEdge(p1, "KB", "BackSpace", now, false) then P2Menu.Close(false); return end
         if KeyEdge(p1, "KB", "PageUp", now, false) then P2Menu.StepTab(-1); return end
         if KeyEdge(p1, "KB", "PageDown", now, false) then P2Menu.StepTab(1); return end
-        if KeyEdge(p1, "KB", "Up", now, true) then P2Menu.MoveCursor(-1); return end
-        if KeyEdge(p1, "KB", "Down", now, true) then P2Menu.MoveCursor(1); return end
-        if KeyEdge(p1, "KB", "Left", now, true) then P2Menu.ChangeSub(-1); return end
-        if KeyEdge(p1, "KB", "Right", now, true) then P2Menu.ChangeSub(1); return end
+        if KeyEdge(p1, "KB", "Home", now, false) then P2Menu.ChangeSub(-1); return end
+        if KeyEdge(p1, "KB", "End", now, false) then P2Menu.ChangeSub(1); return end
+        if KeyEdge(p1, "KB", "Up", now, true) then P2Menu.Navigate(0, -1); return end
+        if KeyEdge(p1, "KB", "Down", now, true) then P2Menu.Navigate(0, 1); return end
+        if KeyEdge(p1, "KB", "Left", now, true) then P2Menu.Navigate(-1, 0); return end
+        if KeyEdge(p1, "KB", "Right", now, true) then P2Menu.Navigate(1, 0); return end
         if KeyEdge(p1, "KB", "Enter", now, false) then P2Menu.ActivateSelected(); return end
-    end
-
-    -- Optional mouse click support when enabled
-    if menuCfg.ShowMouseCursor == true then
-        if BtnClicked("close", UI.CloseBtn) then P2Menu.Close(false); return end
-        if BtnClicked("prev", UI.SubPrevBtn) then P2Menu.ChangeSub(-1); return end
-        if BtnClicked("next", UI.SubNextBtn) then P2Menu.ChangeSub(1); return end
-        if BtnClicked("scrollUp", UI.ScrollUpBtn) then P2Menu.MoveCursor(-1); return end
-        if BtnClicked("scrollDown", UI.ScrollDownBtn) then P2Menu.MoveCursor(1); return end
-        if BtnClicked("equip", UI.EquipBtn) then P2Menu.ActivateSelected(); return end
-        for i = 1, #TAB_DEFS do
-            if BtnClicked("nav" .. i, UI.NavButtons[i]) then P2Menu.SelectTab(i); return end
-        end
-        if State.TabIndex == 2 or State.TabIndex == 3 then
-            for nodeIdx = 1, 5 do
-                if BtnClicked("diamond" .. nodeIdx, UI.SlotButtons[nodeIdx]) then
-                    if State.TabIndex == 3 and nodeIdx <= 4 then
-                        P2Menu.SelectSub(nodeIdx)
-                    elseif State.TabIndex == 2 then
-                        P2Menu.SelectSub(nodeIdx == 5 and 1 or (nodeIdx + 1))
-                    end
-                    return
-                end
-            end
-        end
-        for p = 1, MAX_SUB_PILLS do
-            if State.SubLabels[p] and BtnClicked("subpill" .. p, UI.SubPillButtons[p]) then
-                P2Menu.SelectSub(p)
-                return
-            end
-        end
-        for r = 1, VISIBLE_ROWS do
-            local idx = State.WindowStart + r - 1
-            if State.Items[idx] and UObjectUtils.IsValid(UI.RowButtons[r]) then
-                local hov = false
-                pcall(function() hov = (UI.RowButtons[r]:IsHovered() == true) end)
-                if hov and State.SelectedIndex ~= idx then
-                    State.SelectedIndex = idx
-                    RefreshUI()
-                end
-                if BtnClicked("row" .. r, UI.RowButtons[r]) then
-                    State.SelectedIndex = idx
-                    P2Menu.ActivateSelected()
-                    return
-                end
-            end
-        end
+        if KeyEdge(p1, "KB", "Delete", now, false) then P2Menu.RunContextAction(); return end
     end
 end
+
+-- Test hooks for the offline suite.
+P2Menu._State = State
+P2Menu._RebuildModel = RebuildModel
 
 return P2Menu

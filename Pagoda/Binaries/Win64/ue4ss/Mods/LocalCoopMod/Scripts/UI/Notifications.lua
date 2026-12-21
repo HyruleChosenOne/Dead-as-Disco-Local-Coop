@@ -1,4 +1,4 @@
--- Top-center toast notification banner for co-op status changes.
+-- Top-center toast for co-op status changes, styled like the game's own announcement bands.
 
 local UObjectUtils = require("Utils.UObjectUtils")
 local Logger = require("Utils.Logger")
@@ -6,30 +6,24 @@ local SessionManager = require("Core.SessionManager")
 local ViewportController = require("Camera.ViewportController")
 local InputRouting = require("Input.InputRouting")
 local UITheme = require("UI.UITheme")
+local GameUI = require("UI.GameUI")
 
 local Notifications = {}
 
+local INK   = { R = 0.016, G = 0.008, B = 0.030, A = 0.92 }
+local WHITE = UITheme.Colors.TextPrimary
+local IN_TIME, OUT_TIME = 0.20, 0.28
+
 local Config = {}
 local IsP2MenuOpenFn = nil
-local UI = {
-    Widget = nil,
-    Card = nil,
-    OwnerPC = nil,
-    World = nil,
-    AccentBar = nil,
-    BadgePill = nil,
-    BadgeText = nil,
-    MsgText = nil,
-    Visible = false,
-}
-
-local HideAtTime = 0.0
+local UI = { Visible = false }
+local ShowAt, HideAt = 0.0, 0.0
 
 local SEVERITY = {
-    Success = { Label = "CO-OP",  Accent = UITheme.Colors.Emerald, Soft = UITheme.Colors.EmeraldSoft },
-    Info    = { Label = "CO-OP",  Accent = UITheme.Colors.Cyan,    Soft = UITheme.Colors.CyanSoft },
-    Warning = { Label = "NOTICE", Accent = UITheme.Colors.Gold,    Soft = UITheme.Colors.GoldSoft },
-    Error   = { Label = "ALERT",  Accent = UITheme.Colors.Crimson, Soft = UITheme.Colors.CrimsonSoft },
+    Success = { Label = "CO-OP",  Accent = UITheme.Colors.Gold },
+    Info    = { Label = "CO-OP",  Accent = UITheme.Colors.Cyan },
+    Warning = { Label = "NOTICE", Accent = UITheme.Colors.Amber },
+    Error   = { Label = "ALERT",  Accent = UITheme.Colors.Crimson },
 }
 
 function Notifications.Init(config, callbacks)
@@ -44,15 +38,7 @@ function Notifications.Destroy()
     if UObjectUtils.IsValid(UI.Widget) then
         pcall(function() UI.Widget:RemoveFromParent() end)
     end
-    UI.Widget = nil
-    UI.Card = nil
-    UI.OwnerPC = nil
-    UI.World = nil
-    UI.AccentBar = nil
-    UI.BadgePill = nil
-    UI.BadgeText = nil
-    UI.MsgText = nil
-    UI.Visible = false
+    UI = { Visible = false }
 end
 
 local function EnsureBuilt(ownerPC)
@@ -73,61 +59,37 @@ local function EnsureBuilt(ownerPC)
         local root = StaticConstructObject(cls.Canvas, wt)
         wt.RootWidget = root
 
-        local card = StaticConstructObject(cls.Border, wt)
-        UITheme.StyleDiscoFrame(card, UITheme.Colors.PanelBackdrop, UITheme.Colors.MarqueePink, 2.0, 3.0)
-        card:SetPadding({ Left = 10, Top = 8, Right = 16, Bottom = 8 })
-        UITheme.ApplyNativeSkew(card, -7.0)
-
-        local slot = root:AddChildToCanvas(card)
-        slot:SetAnchors({ Minimum = { X = 0.5, Y = 0.028 }, Maximum = { X = 0.5, Y = 0.028 } })
+        local band = StaticConstructObject(cls.HBox, wt)
+        local slot = root:AddChildToCanvas(band)
+        slot:SetAnchors({ Minimum = { X = 0.5, Y = 0.04 }, Maximum = { X = 0.5, Y = 0.04 } })
         pcall(function() slot:SetAlignment({ X = 0.5, Y = 0.0 }) end)
         pcall(function() slot:SetAutoSize(true) end)
 
-        local hbox = StaticConstructObject(cls.HBox, wt)
-        card:SetContent(hbox)
+        local tag = StaticConstructObject(cls.Border, wt)
+        UITheme.SetFill(tag, UITheme.Colors.Cyan)
+        tag:SetPadding({ Left = 10, Top = 5, Right = 10, Bottom = 5 })
+        UITheme.ApplyNativeSkew(tag, -8.0)
+        local tagTxt = GameUI.Text(wt, cls, "CO-OP", 13, UITheme.Fonts.Primary, INK, 1)
+        GameUI.SetLetterSpacing(tagTxt, 50)
+        tag:SetContent(tagTxt)
+        local tS = band:AddChildToHorizontalBox(tag)
+        pcall(function() tS:SetVerticalAlignment(0) end)
 
-        local barBox, accentBar = UITheme.MakeAccentBar(wt, cls, 4.0, UITheme.Colors.Cyan)
-        local bSlot = hbox:AddChildToHorizontalBox(barBox)
-        pcall(function() bSlot:SetPadding({ Left = 0, Top = 1, Right = 9, Bottom = 1 }) end)
-
-        local shardTex = UITheme.GetNativeTexture("Shard")
-        if UObjectUtils.IsValid(shardTex) and UObjectUtils.IsValid(cls.Image) then
-            local shBox = StaticConstructObject(cls.SizeBox, wt)
-            pcall(function() shBox:SetWidthOverride(12.0); shBox:SetHeightOverride(12.0) end)
-            local shImg = StaticConstructObject(cls.Image, wt)
-            pcall(function() shImg:SetBrushFromTexture(shardTex, false); shImg:SetColorAndOpacity(UITheme.Colors.Gold) end)
-            shBox:AddChild(shImg)
-            local shS = hbox:AddChildToHorizontalBox(shBox)
-            pcall(function() shS:SetVerticalAlignment(2); shS:SetPadding({ Left = 0, Top = 0, Right = 7, Bottom = 0 }) end)
-        end
-
-        local pill, pillTxt = UITheme.MakePillBadge(wt, cls, "CO-OP", UITheme.Colors.CyanSoft, UITheme.Colors.Cyan, 8)
-        local pSlot = hbox:AddChildToHorizontalBox(pill)
-        pcall(function()
-            pSlot:SetVerticalAlignment(2)
-            pSlot:SetPadding({ Left = 0, Top = 0, Right = 10, Bottom = 0 })
-        end)
-
-        local msgTxt = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(msgTxt, 11, UITheme.Fonts.Body, UITheme.Colors.TextPrimary, false)
-        UITheme.SetText(msgTxt, "")
-        local mSlot = hbox:AddChildToHorizontalBox(msgTxt)
-        pcall(function() mSlot:SetVerticalAlignment(2) end)
+        local body = StaticConstructObject(cls.Border, wt)
+        UITheme.StyleDiscoFrame(body, INK, nil, 0.0, 2.0)
+        body:SetPadding({ Left = 14, Top = 5, Right = 18, Bottom = 5 })
+        UITheme.ApplyNativeSkew(body, -8.0)
+        local msg = GameUI.Text(wt, cls, "", 14, UITheme.Fonts.Secondary, WHITE)
+        body:SetContent(msg)
+        local bS = band:AddChildToHorizontalBox(body)
+        pcall(function() bS:SetVerticalAlignment(0) end)
 
         ViewportController.RehostingGuard = true
         uw:AddToViewport(9960)
         ViewportController.RehostingGuard = false
         pcall(function() uw:SetVisibility(2) end)
 
-        UI.Widget = uw
-        UI.Card = card
-        UI.OwnerPC = ownerPC
-        UI.World = world
-        UI.AccentBar = accentBar
-        UI.BadgePill = pill
-        UI.BadgeText = pillTxt
-        UI.MsgText = msgTxt
-        UI.Visible = false
+        UI = { Widget = uw, OwnerPC = ownerPC, World = world, Band = band, Tag = tag, TagText = tagTxt, Msg = msg, Visible = false }
         return true
     end)
     ViewportController.RehostingGuard = false
@@ -154,16 +116,16 @@ function Notifications.Show(message, severity)
     if not EnsureBuilt(p1) then return end
 
     local st = SEVERITY[severity] or SEVERITY.Info
-    UITheme.SetOutlineColor(UI.Card, st.Accent, 1.8)
-    UITheme.SetFill(UI.AccentBar, st.Accent)
-    UITheme.SetFill(UI.BadgePill, st.Soft)
-    UITheme.SetTextColor(UI.BadgeText, st.Accent)
-    UITheme.SetText(UI.BadgeText, st.Label)
-    UITheme.SetText(UI.MsgText, UITheme.Truncate(msg, 72))
+    UITheme.SetFill(UI.Tag, st.Accent)
+    UITheme.SetText(UI.TagText, st.Label)
+    UITheme.SetText(UI.Msg, UITheme.Truncate(msg:upper(), 64))
 
-    pcall(function() UI.Widget:SetVisibility(3) end) -- SelfHitTestInvisible
+    local now = os.clock()
+    if not UI.Visible then ShowAt = now end
+    pcall(function() UI.Widget:SetVisibility(3) end)
     UI.Visible = true
-    HideAtTime = os.clock() + (nCfg.Duration or 2.6)
+    HideAt = now + (tonumber(nCfg.Duration) or 2.6)
+    Notifications.TickFrame()
 end
 
 function Notifications.Hide()
@@ -173,11 +135,24 @@ function Notifications.Hide()
     UI.Visible = false
 end
 
-function Notifications.Tick(now)
+-- Slide down and fade in, hold, then fade out.
+function Notifications.TickFrame()
     if not UI.Visible then return end
-    if (not UObjectUtils.IsValid(UI.Widget)) or SessionManager.State.IsInCutscene or (now >= HideAtTime) then
+    local now = os.clock()
+    if not UObjectUtils.IsValid(UI.Widget) or SessionManager.State.IsInCutscene or now >= HideAt then
         Notifications.Hide()
+        return
     end
+    local a = GameUI.EaseOutCubic((now - ShowAt) / IN_TIME)
+    local out = math.min(1.0, math.max(0.0, (HideAt - now) / OUT_TIME))
+    pcall(function()
+        UI.Band:SetRenderTranslation({ X = 0.0, Y = -16.0 * (1.0 - a) })
+        UI.Band:SetRenderOpacity(math.min(a, out))
+    end)
+end
+
+function Notifications.Tick(now)
+    if UI.Visible and (now or os.clock()) >= HideAt then Notifications.Hide() end
 end
 
 return Notifications

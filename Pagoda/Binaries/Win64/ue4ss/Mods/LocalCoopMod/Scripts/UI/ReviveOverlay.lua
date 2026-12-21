@@ -1,4 +1,5 @@
--- World-space revive floor rings and screen-projected revive status card.
+-- Revive visuals: floor rings around the downed body, a progress marker for the rescuer and a
+-- status banner for the downed player.
 
 local UObjectUtils = require("Utils.UObjectUtils")
 local Logger = require("Utils.Logger")
@@ -6,6 +7,7 @@ local SessionManager = require("Core.SessionManager")
 local ViewportController = require("Camera.ViewportController")
 local InputRouting = require("Input.InputRouting")
 local UITheme = require("UI.UITheme")
+local GameUI = require("UI.GameUI")
 
 local ReviveOverlay = {}
 
@@ -50,28 +52,7 @@ local RingWorld = {
     InnerYaw = 0.0,
 }
 
-local ProjHUD = {
-    Widget = nil,
-    OwnerPC = nil,
-    World = nil,
-    AttachedHost = nil,
-    PosSlot = nil,
-    SpinRingImg = nil,
-    RadialImg = nil,
-    RadialMID = nil,
-    HeartImg = nil,
-    Card = nil,
-    TitleText = nil,
-    PctText = nil,
-    PromptText = nil,
-    FillBorder = nil,
-    FillSlot = nil,
-    EmptySlot = nil,
-    Visible = false,
-    LastColorMode = nil,
-    SmoothedPosX = nil,
-    SmoothedPosY = nil,
-}
+local ProjHUD = { Visible = false }
 
 local ActiveState = {
     Active = false,
@@ -80,8 +61,9 @@ local ActiveState = {
     DownedPawn = nil,
     Progress = 0.0,
     InRange = false,
-    IsHolding = false,
+    Boosting = false,
     DistMeters = 0.0,
+    Extra = {},
     Radius = 210.0,
     LastUiUpdateAt = 0.0,
 }
@@ -393,6 +375,7 @@ function ReviveOverlay.DestroyWorldRings()
     RingWorld.IsWidgetMode = false
     RingWorld.WorldKey = nil
     RingWorld.LastColorMode = nil
+    RingWorld.LastLoc = nil
 end
 
 local function EnsureWorldRings(world, loc, initRadius)
@@ -499,7 +482,7 @@ local function GetDownedBodyFloorLocation(pawn)
     return { X = cx, Y = cy, Z = loc.Z - halfH + 4.5 }
 end
 
-local function UpdateWorldRings(dt)
+local function UpdateWorldRings(dt, burst)
     local pawn = ActiveState.DownedPawn
     local inGameplay, world = UObjectUtils.IsGameplayWorld()
     if not (inGameplay and UObjectUtils.IsValid(world) and UObjectUtils.IsLive(pawn)) then
@@ -507,9 +490,11 @@ local function UpdateWorldRings(dt)
         return
     end
 
-    local floorLoc = GetDownedBodyFloorLocation(pawn)
+    local floorLoc = burst and RingWorld.LastLoc or GetDownedBodyFloorLocation(pawn)
     if not floorLoc then return end
+    RingWorld.LastLoc = floorLoc
 
+    if burst and not UObjectUtils.IsLive(RingWorld.OuterActor) then return end
     if not EnsureWorldRings(world, floorLoc, ActiveState.Radius or 260.0) then return end
 
     local revCfg = Config.Revive or {}
@@ -518,7 +503,7 @@ local function UpdateWorldRings(dt)
     local radius = (ActiveState.Radius or 260.0) * visScale
     local stepDt = (type(dt) == "number" and dt > 0.0) and math.min(0.10, dt) or 0.016
     local outerSpeed = ActiveState.InRange and 42.0 or 20.0
-    local innerSpeed = (ActiveState.InRange and ActiveState.IsHolding) and 175.0 or (ActiveState.InRange and 92.0 or 32.0)
+    local innerSpeed = (ActiveState.InRange and ActiveState.Boosting) and 175.0 or (ActiveState.InRange and 92.0 or 32.0)
     RingWorld.OuterYaw = (RingWorld.OuterYaw + outerSpeed * stepDt) % 360.0
     RingWorld.InnerYaw = (RingWorld.InnerYaw - innerSpeed * stepDt) % 360.0
 
@@ -526,7 +511,9 @@ local function UpdateWorldRings(dt)
     local now = os.clock()
     local beatSin = math.sin(now * 6.7)
     local beatPulse = 1.0 + 0.032 * beatSin
-    local p = math.max(0.0, math.min(1.0, ActiveState.Progress or 0.0))
+    local p = burst and 1.0 or math.max(0.0, math.min(1.0, ActiveState.Progress or 0.0))
+    local grow = burst and (1.0 + 0.45 * GameUI.EaseOutCubic(burst)) or 1.0
+    radius = radius * grow
 
     pcall(function()
         RingWorld.OuterActor:K2_SetActorLocationAndRotation(floorLoc, { Pitch = 0.0, Yaw = RingWorld.OuterYaw, Roll = 0.0 }, false, {}, false)
@@ -555,10 +542,12 @@ local function UpdateWorldRings(dt)
         end)
     end
 
-    local colorMode = (ActiveState.InRange and ActiveState.IsHolding) and "Hold" or (ActiveState.InRange and "Prox" or "Wait")
-    if colorMode ~= RingWorld.LastColorMode then
+    local colorMode = burst and "Burst"
+        or ((ActiveState.InRange and ActiveState.Boosting) and "Hold" or (ActiveState.InRange and "Prox" or "Wait"))
+    if burst then opacityMul = opacityMul * (1.0 - burst) end
+    if colorMode ~= RingWorld.LastColorMode or burst then
         RingWorld.LastColorMode = colorMode
-        local base = (colorMode == "Hold") and COLOR_FASTHOLD or ((colorMode == "Prox") and COLOR_PROX or COLOR_WAITING)
+        local base = (colorMode == "Hold" or colorMode == "Burst") and COLOR_FASTHOLD or ((colorMode == "Prox") and COLOR_PROX or COLOR_WAITING)
         local c = { R = base.R, G = base.G, B = base.B, A = math.min(0.90, opacityMul * 1.08) }
         local glowCol = { R = base.R, G = base.G, B = base.B, A = opacityMul * 0.55 }
         local poolCol = { R = base.R, G = base.G, B = base.B, A = opacityMul * 0.26 }
@@ -580,33 +569,60 @@ local function UpdateWorldRings(dt)
 end
 
 -- ============================================================================
--- 2. WORLD-PROJECTED NATIVE CIRCULAR REVIVE MEDALLION & CALLOUT STRIP
+-- 2. SCREEN HUD
+-- Body marker in the rescuer's view (progress dial over the body, edge arrow when off screen)
+-- and a banner in the downed player's own view (status, get-up prompt, progress).
 -- ============================================================================
+
+local INK      = { R = 0.016, G = 0.008, B = 0.030, A = 0.92 }
+local WHITE    = UITheme.Colors.TextPrimary
+local MUTED    = { R = 0.80, G = 0.76, B = 0.88, A = 0.78 }
+local PINK     = UITheme.Colors.Magenta
+local YELLOW   = UITheme.Colors.Gold
+local CYAN     = UITheme.Colors.Cyan
+
+local MARKER_AREA = 84.0
+local MARKER_DISC = 54.0
+local INTRO_TIME  = 0.28
+local BURST_TIME  = 0.40
+local OUTRO_TIME  = 1.70
+
+local Outro = { Active = false, StartAt = 0.0, BySelf = false, Pid = nil }
+local IntroAt = 0.0
+local TextCache = {}
+
+local function SetTextCached(widget, key, str)
+    if TextCache[key] == str then return end
+    TextCache[key] = str
+    UITheme.SetText(widget, str)
+end
+
+local function SetColorCached(widget, key, color, isText)
+    if TextCache[key] == color then return end
+    TextCache[key] = color
+    if isText then UITheme.SetTextColor(widget, color) else UITheme.SetFill(widget, color) end
+end
+
+local function UsesKeyboard(pid)
+    return pid == 0 and InputRouting.OffsetGamepad == true
+end
+
+local function FamilyFor(pid)
+    if UsesKeyboard(pid) then return "Keyboard" end
+    return GameUI.GetPadFamily(SessionManager.GetController(pid))
+end
+
+local function PlayerTag(pid)
+    return (pid == 1) and "P2" or "P1"
+end
 
 function ReviveOverlay.DestroyHUD()
     if UObjectUtils.IsValid(ProjHUD.Widget) then
         pcall(function() ProjHUD.Widget:RemoveFromParent() end)
     end
-    ProjHUD.Widget = nil
-    ProjHUD.OwnerPC = nil
-    ProjHUD.World = nil
-    ProjHUD.AttachedHost = nil
-    ProjHUD.PosSlot = nil
-    ProjHUD.SpinRingImg = nil
-    ProjHUD.RadialImg = nil
-    ProjHUD.RadialMID = nil
-    ProjHUD.HeartImg = nil
-    ProjHUD.Card = nil
-    ProjHUD.TitleText = nil
-    ProjHUD.PctText = nil
-    ProjHUD.PromptText = nil
-    ProjHUD.FillBorder = nil
-    ProjHUD.FillSlot = nil
-    ProjHUD.EmptySlot = nil
+    for k in pairs(ProjHUD) do ProjHUD[k] = nil end
     ProjHUD.Visible = false
-    ProjHUD.LastColorMode = nil
-    ProjHUD.SmoothedPosX = nil
-    ProjHUD.SmoothedPosY = nil
+    TextCache = {}
 end
 
 function ReviveOverlay.HideHUDOnly()
@@ -620,6 +636,7 @@ end
 
 function ReviveOverlay.Hide()
     ActiveState.Active = false
+    if Outro.Active then return end -- let the success burst finish on its own
     ReviveOverlay.DestroyWorldRings()
     ReviveOverlay.HideHUDOnly()
 end
@@ -627,8 +644,53 @@ end
 function ReviveOverlay.Destroy()
     ActiveState.Active = false
     ActiveState.DownedPawn = nil
+    Outro.Active = false
     ReviveOverlay.DestroyWorldRings()
     ReviveOverlay.DestroyHUD()
+end
+
+local function AddCentered(ov, child)
+    local s = ov:AddChildToOverlay(child)
+    pcall(function() s:SetHorizontalAlignment(2); s:SetVerticalAlignment(2) end)
+    return s
+end
+
+local function AddFilled(ov, child, pad)
+    local s = ov:AddChildToOverlay(child)
+    pcall(function()
+        s:SetHorizontalAlignment(0); s:SetVerticalAlignment(0)
+        if pad then s:SetPadding({ Left = pad, Top = pad, Right = pad, Bottom = pad }) end
+    end)
+    return s
+end
+
+local function BuildBar(wt, cls, parentV, width, height)
+    local box = StaticConstructObject(cls.SizeBox, wt)
+    pcall(function() box:SetWidthOverride(width); box:SetHeightOverride(height) end)
+    local s = parentV:AddChildToVerticalBox(box)
+    pcall(function() s:SetHorizontalAlignment(2); s:SetPadding({ Left = 0, Top = 6, Right = 0, Bottom = 0 }) end)
+    local track = StaticConstructObject(cls.Border, wt)
+    UITheme.StyleDiscoFrame(track, UITheme.Colors.TrackDark, nil, 0.0, 1.5)
+    track:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
+    box:AddChild(track)
+    local h = StaticConstructObject(cls.HBox, wt)
+    track:SetContent(h)
+    local fill = StaticConstructObject(cls.Border, wt)
+    UITheme.StyleDiscoFrame(fill, PINK, nil, 0.0, 1.5)
+    fill:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
+    local fillSlot = h:AddChildToHorizontalBox(fill)
+    local empty = StaticConstructObject(cls.Border, wt)
+    UITheme.SetFill(empty, UITheme.Colors.Transparent)
+    empty:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
+    local emptySlot = h:AddChildToHorizontalBox(empty)
+    return { Fill = fill, FillSlot = fillSlot, EmptySlot = emptySlot }
+end
+
+local function SetBar(bar, frac)
+    if not bar then return end
+    frac = math.max(0.0, math.min(1.0, frac or 0.0))
+    pcall(function() bar.FillSlot:SetSize({ Value = math.max(0.0001, frac), SizeRule = 1 }) end)
+    pcall(function() bar.EmptySlot:SetSize({ Value = math.max(0.0001, 1.0 - frac), SizeRule = 1 }) end)
 end
 
 local function EnsureHUDBuilt(ownerPC)
@@ -637,15 +699,14 @@ local function EnsureHUDBuilt(ownerPC)
 
     if UObjectUtils.IsValid(ProjHUD.Widget)
         and UObjectUtils.Same(ProjHUD.OwnerPC, ownerPC)
-        and UObjectUtils.Same(ProjHUD.World, world)
-        and ProjHUD.AttachedHost == "Viewport" then
+        and UObjectUtils.Same(ProjHUD.World, world) then
         return true
     end
 
     ReviveOverlay.DestroyHUD()
     local cls = UITheme.GetUMGClasses()
-    if not (cls and UObjectUtils.IsValid(cls.Overlay)) then
-        Logger.Warn("ReviveOverlay", "EnsureHUDBuilt: UMG classes unavailable.")
+    if not (cls and UObjectUtils.IsValid(cls.Canvas) and UObjectUtils.IsValid(cls.Image)) then
+        Logger.Warn("ReviveOverlay", "UMG classes unavailable; revive HUD skipped.")
         return false
     end
 
@@ -655,128 +716,130 @@ local function EnsureHUDBuilt(ownerPC)
         local wt = uw.WidgetTree
         local root = StaticConstructObject(cls.Canvas, wt)
         wt.RootWidget = root
-
-        local containerV = StaticConstructObject(cls.VBox, wt)
-        local cSlot = root:AddChildToCanvas(containerV)
-        cSlot:SetAnchors({ Minimum = { X = 0.0, Y = 0.0 }, Maximum = { X = 0.0, Y = 0.0 } })
-        pcall(function() cSlot:SetAlignment({ X = 0.5, Y = 0.5 }) end)
-        pcall(function() cSlot:SetAutoSize(true) end)
-
-        local card = StaticConstructObject(cls.Border, wt)
-        UITheme.StyleDiscoFrame(card, { R = 0.040, G = 0.015, B = 0.088, A = 0.93 }, UITheme.Colors.Magenta, 2.0, 3.0)
-        card:SetPadding({ Left = 10, Top = 7, Right = 13, Bottom = 7 })
-        UITheme.ApplyNativeSkew(card, -7.0)
-        local crSlot = containerV:AddChildToVerticalBox(card)
-        pcall(function() crSlot:SetHorizontalAlignment(2) end)
-
-        local mainH = StaticConstructObject(cls.HBox, wt)
-        card:SetContent(mainH)
-
-        -- Left: 42x42 radial heart medallion
-        local medBox = StaticConstructObject(cls.SizeBox, wt)
-        pcall(function() medBox:SetWidthOverride(42.0); medBox:SetHeightOverride(42.0) end)
-        local medSlot = mainH:AddChildToHorizontalBox(medBox)
-        pcall(function() medSlot:SetVerticalAlignment(2); medSlot:SetPadding({ Left = 0, Top = 0, Right = 10, Bottom = 0 }) end)
-
-        local ov = StaticConstructObject(cls.Overlay, wt)
-        medBox:AddChild(ov)
-
         local revCfg = Config.Revive or {}
-        local spinRingImg, radialImg, radialMID, heartImg = nil, nil, nil, nil
-        if revCfg.ShowProjectedReviveRing ~= false and UObjectUtils.IsValid(cls.Image) then
-            local ringTex = UITheme.GetNativeTexture("CounterRing")
-                or UITheme.GetNativeTexture("CounterRingMMS")
-            if UObjectUtils.IsValid(ringTex) then
-                spinRingImg = StaticConstructObject(cls.Image, wt)
-                pcall(function()
-                    spinRingImg:SetBrushFromTexture(ringTex, false)
-                    spinRingImg:SetColorAndOpacity(UITheme.Colors.Magenta)
-                    spinRingImg:SetRenderTransformPivot({ X = 0.5, Y = 0.5 })
-                end)
-                local srSlot = ov:AddChildToOverlay(spinRingImg)
-                pcall(function() srSlot:SetHorizontalAlignment(0); srSlot:SetVerticalAlignment(0) end)
-            end
 
-            local radialMat = LoadCachedAsset("RadialMat") or LoadCachedAsset("RadialMatAlt")
-            if UObjectUtils.IsValid(radialMat) then
-                radialImg = StaticConstructObject(cls.Image, wt)
-                pcall(function()
-                    radialImg:SetBrushFromMaterial(radialMat)
-                    radialMID = radialImg:GetDynamicMaterial()
-                end)
-                local rdSlot = ov:AddChildToOverlay(radialImg)
-                pcall(function() rdSlot:SetHorizontalAlignment(0); rdSlot:SetVerticalAlignment(0); rdSlot:SetPadding({ Left = 3, Top = 3, Right = 3, Bottom = 3 }) end)
-            end
+        -- Body marker -------------------------------------------------------
+        local mV = StaticConstructObject(cls.VBox, wt)
+        local mSlot = root:AddChildToCanvas(mV)
+        mSlot:SetAnchors({ Minimum = { X = 0.0, Y = 0.0 }, Maximum = { X = 0.0, Y = 0.0 } })
+        pcall(function() mSlot:SetAlignment({ X = 0.5, Y = 0.35 }) end)
+        pcall(function() mSlot:SetAutoSize(true) end)
+        pcall(function() mV:SetRenderTransformPivot({ X = 0.5, Y = 0.35 }) end)
 
-            local heartTex = UITheme.GetNativeTexture("HeartFull")
-            if UObjectUtils.IsValid(heartTex) then
-                local hBox = StaticConstructObject(cls.SizeBox, wt)
-                pcall(function() hBox:SetWidthOverride(18.0); hBox:SetHeightOverride(18.0) end)
-                heartImg = StaticConstructObject(cls.Image, wt)
-                pcall(function()
-                    heartImg:SetBrushFromTexture(heartTex, false)
-                    heartImg:SetColorAndOpacity(UITheme.Colors.Magenta)
-                    heartImg:SetRenderTransformPivot({ X = 0.5, Y = 0.5 })
-                end)
-                hBox:AddChild(heartImg)
-                local hSlot = ov:AddChildToOverlay(hBox)
-                pcall(function() hSlot:SetHorizontalAlignment(2); hSlot:SetVerticalAlignment(2) end)
-            end
-        else
-            pcall(function() medBox:SetVisibility(1) end)
+        local area = StaticConstructObject(cls.SizeBox, wt)
+        pcall(function() area:SetWidthOverride(MARKER_AREA); area:SetHeightOverride(MARKER_AREA) end)
+        local aS = mV:AddChildToVerticalBox(area)
+        pcall(function() aS:SetHorizontalAlignment(2) end)
+        local aOv = StaticConstructObject(cls.Overlay, wt)
+        area:AddChild(aOv)
+
+        -- Edge arrow orbits the dial and points at the body when it is off screen.
+        local arrowLayer = StaticConstructObject(cls.Overlay, wt)
+        AddFilled(aOv, arrowLayer)
+        pcall(function() arrowLayer:SetRenderTransformPivot({ X = 0.5, Y = 0.5 }) end)
+        local arrowBox, arrowImg, arrowOk = GameUI.Image(wt, cls, "ArrowRight", 16, 16, WHITE)
+        if not arrowOk then
+            local t = GameUI.Text(wt, cls, ">", 16, UITheme.Fonts.Primary, WHITE)
+            arrowBox = t
+        end
+        local arS = arrowLayer:AddChildToOverlay(arrowBox)
+        pcall(function() arS:SetHorizontalAlignment(3); arS:SetVerticalAlignment(2) end)
+
+        local disc = StaticConstructObject(cls.SizeBox, wt)
+        pcall(function() disc:SetWidthOverride(MARKER_DISC); disc:SetHeightOverride(MARKER_DISC) end)
+        AddCentered(aOv, disc)
+        local dOv = StaticConstructObject(cls.Overlay, wt)
+        disc:AddChild(dOv)
+
+        local back = StaticConstructObject(cls.Border, wt)
+        UITheme.StyleDiscoFrame(back, INK, PINK, 2.0, MARKER_DISC * 0.5)
+        AddFilled(dOv, back)
+
+        local spinImg = nil
+        local ringTex = UITheme.GetNativeTexture("CounterRing") or UITheme.GetNativeTexture("CounterRingMMS")
+        if UObjectUtils.IsValid(ringTex) then
+            spinImg = StaticConstructObject(cls.Image, wt)
+            pcall(function()
+                spinImg:SetBrushFromTexture(ringTex, false)
+                spinImg:SetColorAndOpacity({ R = PINK.R, G = PINK.G, B = PINK.B, A = 0.55 })
+                spinImg:SetRenderTransformPivot({ X = 0.5, Y = 0.5 })
+            end)
+            AddFilled(dOv, spinImg, 1)
         end
 
-        -- Right: status header, progress bar, and contextual prompt
-        local vb = StaticConstructObject(cls.VBox, wt)
-        local vbSlot = mainH:AddChildToHorizontalBox(vb)
-        pcall(function() vbSlot:SetVerticalAlignment(2) end)
+        local radialImg, radialMID = nil, nil
+        local radialMat = LoadCachedAsset("RadialMat") or LoadCachedAsset("RadialMatAlt")
+        if UObjectUtils.IsValid(radialMat) then
+            radialImg = StaticConstructObject(cls.Image, wt)
+            pcall(function()
+                radialImg:SetBrushFromMaterial(radialMat)
+                radialMID = radialImg:GetDynamicMaterial()
+            end)
+            AddFilled(dOv, radialImg, 4)
+        end
 
-        local topH = StaticConstructObject(cls.HBox, wt)
-        local tSlot = vb:AddChildToVerticalBox(topH)
-        pcall(function() tSlot:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 3 }) end)
+        local heartBox, heartImg, heartOk = GameUI.Image(wt, cls, "HeartFull", 22, 22, PINK)
+        if heartOk then
+            pcall(function() heartImg:SetRenderTransformPivot({ X = 0.5, Y = 0.5 }) end)
+            AddCentered(dOv, heartBox)
+        end
+        local pctTxt = GameUI.Text(wt, cls, "", 12, UITheme.Fonts.Primary, WHITE, 1)
+        AddCentered(dOv, pctTxt)
+        GameUI.Show(pctTxt, not heartOk)
 
-        local titleTxt = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(titleTxt, 11, UITheme.Fonts.Primary, UITheme.Colors.Magenta, false)
-        UITheme.SetText(titleTxt, "P2 DOWN")
-        local titS = topH:AddChildToHorizontalBox(titleTxt)
-        pcall(function() titS:SetSize({ Value = 1.0, SizeRule = 1 }); titS:SetVerticalAlignment(2) end)
+        -- Tag under the dial: [P2] 12m  /  [D-pad] DANCE TO SPEED UP
+        local tag = StaticConstructObject(cls.Border, wt)
+        UITheme.StyleDiscoFrame(tag, INK, nil, 0.0, 2.0)
+        tag:SetPadding({ Left = 0, Top = 0, Right = 8, Bottom = 0 })
+        UITheme.ApplyNativeSkew(tag, -8.0)
+        local tS = mV:AddChildToVerticalBox(tag)
+        pcall(function() tS:SetHorizontalAlignment(2); tS:SetPadding({ Left = 0, Top = -6, Right = 0, Bottom = 0 }) end)
+        local tagH = StaticConstructObject(cls.HBox, wt)
+        tag:SetContent(tagH)
+        local badge = StaticConstructObject(cls.Border, wt)
+        UITheme.SetFill(badge, PINK)
+        badge:SetPadding({ Left = 6, Top = 1, Right = 6, Bottom = 1 })
+        local badgeTxt = GameUI.Text(wt, cls, "P2", 12, UITheme.Fonts.Primary, INK)
+        badge:SetContent(badgeTxt)
+        local bS = tagH:AddChildToHorizontalBox(badge)
+        pcall(function() bS:SetVerticalAlignment(0); bS:SetPadding({ Left = 0, Top = 0, Right = 7, Bottom = 0 }) end)
+        local tagTxt = GameUI.Text(wt, cls, "", 12, UITheme.Fonts.Secondary, WHITE)
+        local ttS = tagH:AddChildToHorizontalBox(tagTxt)
+        pcall(function() ttS:SetVerticalAlignment(2) end)
+        local tagPrompt = GameUI.Prompt(wt, cls, 20)
+        local tpS = tagH:AddChildToHorizontalBox(tagPrompt.Box)
+        pcall(function() tpS:SetVerticalAlignment(2); tpS:SetPadding({ Left = 0, Top = 2, Right = 0, Bottom = 2 }) end)
 
-        local pctTxt = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(pctTxt, 10, UITheme.Fonts.Secondary, UITheme.Colors.Gold, false)
-        UITheme.SetText(pctTxt, "0%")
-        local pS = topH:AddChildToHorizontalBox(pctTxt)
-        pcall(function() pS:SetVerticalAlignment(2); pS:SetPadding({ Left = 10, Top = 0, Right = 0, Bottom = 0 }) end)
+        -- Downed banner -----------------------------------------------------
+        local bV = StaticConstructObject(cls.VBox, wt)
+        local bSlot = root:AddChildToCanvas(bV)
+        bSlot:SetAnchors({ Minimum = { X = 0.0, Y = 0.0 }, Maximum = { X = 0.0, Y = 0.0 } })
+        pcall(function() bSlot:SetAlignment({ X = 0.5, Y = 0.5 }) end)
+        pcall(function() bSlot:SetAutoSize(true) end)
+        pcall(function() bV:SetRenderTransformPivot({ X = 0.5, Y = 0.5 }) end)
 
-        local trackBox = StaticConstructObject(cls.SizeBox, wt)
-        pcall(function() trackBox:SetWidthOverride(164.0); trackBox:SetHeightOverride(6.0) end)
-        local tbS = vb:AddChildToVerticalBox(trackBox)
-        pcall(function() tbS:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 3 }) end)
+        local plate = StaticConstructObject(cls.Border, wt)
+        UITheme.StyleDiscoFrame(plate, INK, PINK, 2.0, 3.0)
+        plate:SetPadding({ Left = 26, Top = 8, Right = 26, Bottom = 10 })
+        UITheme.ApplyNativeSkew(plate, -8.0)
+        local pS = bV:AddChildToVerticalBox(plate)
+        pcall(function() pS:SetHorizontalAlignment(2) end)
+        local pv = StaticConstructObject(cls.VBox, wt)
+        plate:SetContent(pv)
 
-        local track = StaticConstructObject(cls.Border, wt)
-        UITheme.StyleDiscoFrame(track, UITheme.Colors.TrackDark, UITheme.Colors.HairlineBright, 0.9, 2.0)
-        track:SetPadding({ Left = 1, Top = 1, Right = 1, Bottom = 1 })
-        trackBox:AddChild(track)
+        local title = GameUI.Text(wt, cls, "", 24, UITheme.Fonts.Primary, PINK, 1)
+        GameUI.SetLetterSpacing(title, 60)
+        local tiS = pv:AddChildToVerticalBox(title)
+        pcall(function() tiS:SetHorizontalAlignment(2) end)
+        local status = GameUI.Text(wt, cls, "", 13, UITheme.Fonts.Secondary, MUTED, 1)
+        local stS = pv:AddChildToVerticalBox(status)
+        pcall(function() stS:SetHorizontalAlignment(2); stS:SetPadding({ Left = 0, Top = 1, Right = 0, Bottom = 0 }) end)
+        local prompt = GameUI.Prompt(wt, cls, 24)
+        local prS = pv:AddChildToVerticalBox(prompt.Box)
+        pcall(function() prS:SetHorizontalAlignment(2); prS:SetPadding({ Left = 0, Top = 5, Right = 0, Bottom = 0 }) end)
+        pcall(function() prompt.Box:SetRenderTransformPivot({ X = 0.5, Y = 0.5 }) end)
+        local bar = BuildBar(wt, cls, pv, 236.0, 5.0)
 
-        local barH = StaticConstructObject(cls.HBox, wt)
-        track:SetContent(barH)
-
-        local fill = StaticConstructObject(cls.Border, wt)
-        UITheme.StyleDiscoFrame(fill, UITheme.Colors.Cyan, nil, 0.0, 1.5)
-        fill:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
-        local fillSlot = barH:AddChildToHorizontalBox(fill)
-
-        local empty = StaticConstructObject(cls.Border, wt)
-        UITheme.SetFill(empty, UITheme.Colors.Transparent)
-        empty:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
-        local emptySlot = barH:AddChildToHorizontalBox(empty)
-
-        local promptTxt = StaticConstructObject(cls.Text, wt)
-        UITheme.StyleText(promptTxt, 9, UITheme.Fonts.Secondary, UITheme.Colors.TextPrimary, false, 0)
-        UITheme.SetText(promptTxt, "HOLD [X / A] TO REVIVE")
-        vb:AddChildToVerticalBox(promptTxt)
-
-        -- Always attach to full Viewport (Z=9940) so coordinates match full-window projection
-        -- cleanly in Horizontal Split, Vertical Split, AND Arena Camera without half-screen clipping.
         ViewportController.RehostingGuard = true
         uw:AddToViewport(9940)
         ViewportController.RehostingGuard = false
@@ -785,237 +848,335 @@ local function EnsureHUDBuilt(ownerPC)
         ProjHUD.Widget = uw
         ProjHUD.OwnerPC = ownerPC
         ProjHUD.World = world
-        ProjHUD.AttachedHost = "Viewport"
-        ProjHUD.PosSlot = cSlot
-        ProjHUD.SpinRingImg = spinRingImg
+        ProjHUD.MarkerSlot = mSlot
+        ProjHUD.Marker = mV
+        ProjHUD.ArrowLayer = arrowLayer
+        ProjHUD.Back = back
+        ProjHUD.SpinImg = spinImg
         ProjHUD.RadialImg = radialImg
         ProjHUD.RadialMID = radialMID
-        ProjHUD.HeartImg = heartImg
-        ProjHUD.Card = card
-        ProjHUD.TitleText = titleTxt
-        ProjHUD.PromptText = promptTxt
+        ProjHUD.HeartImg = heartOk and heartImg or nil
         ProjHUD.PctText = pctTxt
-        ProjHUD.FillBorder = fill
-        ProjHUD.FillSlot = fillSlot
-        ProjHUD.EmptySlot = emptySlot
+        ProjHUD.Badge = badge
+        ProjHUD.BadgeText = badgeTxt
+        ProjHUD.TagText = tagTxt
+        ProjHUD.TagPrompt = tagPrompt
+        ProjHUD.BannerSlot = bSlot
+        ProjHUD.Banner = bV
+        ProjHUD.Plate = plate
+        ProjHUD.Title = title
+        ProjHUD.Status = status
+        ProjHUD.Prompt = prompt
+        ProjHUD.Bar = bar
         ProjHUD.Visible = false
+        ProjHUD.ShowRadial = revCfg.ShowProjectedReviveRing ~= false
         return true
     end)
 
     ViewportController.RehostingGuard = false
     if not ok then
-        Logger.Warn("ReviveOverlay", "EnsureHUDBuilt error: %s", tostring(built))
+        Logger.Warn("ReviveOverlay", "Revive HUD build error: %s", tostring(built))
         return false
     end
     return built == true
 end
 
-local function ProjectDownedPosition(viewerPC, downedPawn, isSplitScreen, rescuerPid)
+-- Viewport size in widget units plus the DPI scale.
+local function GetViewport(pc)
     local wll = GetWidgetLayoutLibrary()
-    local vpSize = { X = 1920.0, Y = 1080.0 }
-    local vpScale = 1.0
+    local vp, scale = { X = 1920.0, Y = 1080.0 }, 1.0
     if UObjectUtils.IsValid(wll) then
         pcall(function()
-            local s = wll:GetViewportScale(viewerPC)
-            if type(s) == "number" and s > 0.05 then vpScale = s end
+            local s = wll:GetViewportScale(pc)
+            if type(s) == "number" and s > 0.05 then scale = s end
         end)
         pcall(function()
-            local sz = wll:GetViewportSize(viewerPC)
-            if sz and type(sz.X) == "number" and sz.X > 100.0 then
-                vpSize = { X = sz.X / vpScale, Y = sz.Y / vpScale }
-            end
+            local sz = wll:GetViewportSize(pc)
+            if sz and type(sz.X) == "number" and sz.X > 100.0 then vp = { X = sz.X / scale, Y = sz.Y / scale } end
         end)
     end
-
-    -- Compute safe bounds within the rescuer's viewport half so the callout
-    -- never straddles the split seam or clips off screen edges.
-    local minX, maxX = 148.0, math.max(220.0, vpSize.X - 148.0)
-    local minY, maxY = 74.0,  math.max(180.0, vpSize.Y - 88.0)
-    local px, py = vpSize.X * 0.5, vpSize.Y * 0.78
-
-    if isSplitScreen then
-        local eff = ViewportController.GetEffectiveScreenMode()
-        if eff == 0 then
-            local halfY = vpSize.Y * 0.5
-            if rescuerPid == 1 then
-                minY = halfY + 52.0
-                maxY = math.max(minY, vpSize.Y - 64.0)
-                py = vpSize.Y * 0.80
-            else
-                minY = 64.0
-                maxY = math.max(minY, halfY - 52.0)
-                py = vpSize.Y * 0.34
-            end
-            px = vpSize.X * 0.5
-        elseif eff == 1 then
-            local halfX = vpSize.X * 0.5
-            if rescuerPid == 1 then
-                minX = halfX + 132.0
-                maxX = math.max(minX, vpSize.X - 132.0)
-                px = vpSize.X * 0.75
-            else
-                minX = 132.0
-                maxX = math.max(minX, halfX - 132.0)
-                px = vpSize.X * 0.25
-            end
-            py = vpSize.Y * 0.76
-        end
-    end
-
-    local projected = false
-    if UObjectUtils.IsLive(viewerPC) and UObjectUtils.IsLive(downedPawn) then
-        local floorLoc = GetDownedBodyFloorLocation(downedPawn)
-        if floorLoc then
-            local targetPos = { X = floorLoc.X, Y = floorLoc.Y, Z = floorLoc.Z + 125.0 }
-            if UObjectUtils.IsValid(wll) then
-                local outPos = { X = 0.0, Y = 0.0 }
-                local okProj, onScr, retPos = pcall(function()
-                    return wll:ProjectWorldLocationToWidgetPosition(viewerPC, targetPos, outPos, false)
-                end)
-                local pos = (type(retPos) == "table" and type(retPos.X) == "number") and retPos or outPos
-                if okProj and onScr == true and type(pos.X) == "number" and type(pos.Y) == "number"
-                    and (math.abs(pos.X) > 1.0 or math.abs(pos.Y) > 1.0) then
-                    px, py = pos.X, pos.Y
-                    projected = true
-                end
-            end
-            if not projected then
-                local outScr = { X = 0.0, Y = 0.0 }
-                local okS, onS, retScr = pcall(function()
-                    return viewerPC:ProjectWorldLocationToScreen(targetPos, outScr, false)
-                end)
-                local scr = (type(retScr) == "table" and type(retScr.X) == "number") and retScr or outScr
-                if okS and onS == true and type(scr.X) == "number" and type(scr.Y) == "number"
-                    and (math.abs(scr.X) > 1.0 or math.abs(scr.Y) > 1.0) then
-                    px, py = scr.X / vpScale, scr.Y / vpScale
-                    projected = true
-                end
-            end
-        end
-    end
-
-    px = math.max(minX, math.min(maxX, px))
-    py = math.max(minY, math.min(maxY, py))
-    return px, py, projected
+    return vp, scale, wll
 end
 
-local function UpdateProjectedHUD(now, dt)
+-- The screen rectangle a player sees (their half in split screen).
+local function ViewRect(pid, vp, isSplit)
+    if isSplit then
+        local eff = ViewportController.GetEffectiveScreenMode()
+        if eff == 0 then
+            local h = vp.Y * 0.5
+            if pid == 1 then return 0.0, h, vp.X, vp.Y end
+            return 0.0, 0.0, vp.X, h
+        elseif eff == 1 then
+            local w = vp.X * 0.5
+            if pid == 1 then return w, 0.0, vp.X, vp.Y end
+            return 0.0, 0.0, w, vp.Y
+        end
+    end
+    return 0.0, 0.0, vp.X, vp.Y
+end
+
+local function Project(viewerPC, loc, scale, wll)
+    if UObjectUtils.IsValid(wll) then
+        local out = { X = 0.0, Y = 0.0 }
+        local ok, onScr, ret = pcall(function()
+            return wll:ProjectWorldLocationToWidgetPosition(viewerPC, loc, out, false)
+        end)
+        local pos = (type(ret) == "table" and type(ret.X) == "number") and ret or out
+        if ok and onScr == true and type(pos.X) == "number" and (math.abs(pos.X) > 1.0 or math.abs(pos.Y) > 1.0) then
+            return pos.X, pos.Y, true
+        end
+    end
+    local out = { X = 0.0, Y = 0.0 }
+    local ok, onScr, ret = pcall(function() return viewerPC:ProjectWorldLocationToScreen(loc, out, false) end)
+    local scr = (type(ret) == "table" and type(ret.X) == "number") and ret or out
+    if ok and onScr == true and type(scr.X) == "number" and (math.abs(scr.X) > 1.0 or math.abs(scr.Y) > 1.0) then
+        return scr.X / scale, scr.Y / scale, true
+    end
+    return nil, nil, false
+end
+
+-- Direction to a world point in screen terms, from the camera's yaw (used when the point is behind).
+local function CameraRelativeDir(viewerPC, loc)
+    local dx, dy = 0.0, 1.0
+    pcall(function()
+        local pcm = viewerPC.PlayerCameraManager
+        local cam = pcm:GetCameraLocation()
+        local rot = pcm:GetCameraRotation()
+        local yaw = math.rad(rot.Yaw or 0.0)
+        local wx, wy = loc.X - cam.X, loc.Y - cam.Y
+        local fwd = wx * math.cos(yaw) + wy * math.sin(yaw)
+        local right = -wx * math.sin(yaw) + wy * math.cos(yaw)
+        local len = math.sqrt(fwd * fwd + right * right)
+        if len > 1.0 then dx, dy = right / len, -fwd / len end
+    end)
+    return dx, dy
+end
+
+-- Marker position in the rescuer's view: above the body, or pinned to the edge with an angle.
+local function PlaceMarker(viewerPC, pawn, rescuerPid, isSplit)
+    local vp, scale, wll = GetViewport(viewerPC)
+    local x0, y0, x1, y1 = ViewRect(rescuerPid, vp, isSplit)
+    local mx, myTop, myBot = 52.0, 46.0, 70.0
+    local cx, cy = (x0 + x1) * 0.5, (y0 + y1) * 0.5
+
+    local floorLoc = GetDownedBodyFloorLocation(pawn)
+    if not floorLoc then return cx, cy, false, 0.0 end
+    local target = { X = floorLoc.X, Y = floorLoc.Y, Z = floorLoc.Z + 120.0 }
+    local px, py, inFront = Project(viewerPC, target, scale, wll)
+
+    if inFront and px >= x0 + mx and px <= x1 - mx and py >= y0 + myTop and py <= y1 - myBot then
+        return px, py, true, 0.0
+    end
+
+    local dx, dy
+    if inFront then
+        dx, dy = px - cx, py - cy
+        local len = math.sqrt(dx * dx + dy * dy)
+        if len < 1.0 then dx, dy = 0.0, 1.0 else dx, dy = dx / len, dy / len end
+    else
+        dx, dy = CameraRelativeDir(viewerPC, target)
+    end
+    local hx = math.max(10.0, (x1 - x0) * 0.5 - mx)
+    local hyUp = math.max(10.0, (y1 - y0) * 0.5 - myTop)
+    local hyDown = math.max(10.0, (y1 - y0) * 0.5 - myBot)
+    local tx = (math.abs(dx) > 0.0001) and (hx / math.abs(dx)) or math.huge
+    local ty = (math.abs(dy) > 0.0001) and (((dy < 0) and hyUp or hyDown) / math.abs(dy)) or math.huge
+    local t = math.min(tx, ty)
+    return cx + dx * t, cy + dy * t, false, math.deg(math.atan(dy, dx))
+end
+
+local function BannerPosition(downedPid, viewerPC, isSplit)
+    local vp = GetViewport(viewerPC)
+    local x0, y0, x1, y1 = ViewRect(downedPid, vp, isSplit)
+    return (x0 + x1) * 0.5, y0 + (y1 - y0) * 0.22
+end
+
+local function ShowHUD()
+    if not ProjHUD.Visible then
+        pcall(function() ProjHUD.Widget:SetVisibility(3) end)
+        ProjHUD.Visible = true
+    end
+end
+
+local function ApplyMarkerAccent(accent, now, spinSpeed, frac)
+    if UObjectUtils.IsValid(ProjHUD.SpinImg) then
+        pcall(function()
+            ProjHUD.SpinImg:SetRenderTransformAngle((now * spinSpeed) % 360.0)
+            ProjHUD.SpinImg:SetColorAndOpacity({ R = accent.R, G = accent.G, B = accent.B, A = 0.55 })
+        end)
+    end
+    if UObjectUtils.IsValid(ProjHUD.RadialMID) then
+        for _, sp in ipairs(SCALAR_PROGRESS_PARAMS) do
+            pcall(function() ProjHUD.RadialMID:SetScalarParameterValue(GetCachedFName(sp), frac) end)
+        end
+        ApplyColorToMID(ProjHUD.RadialMID, accent)
+    end
+    if TextCache.MarkerAccent ~= accent then
+        TextCache.MarkerAccent = accent
+        UITheme.SetOutlineColor(ProjHUD.Back, accent, 2.0)
+        UITheme.SetFill(ProjHUD.Badge, accent)
+        if UObjectUtils.IsValid(ProjHUD.HeartImg) then GameUI.Tint(ProjHUD.HeartImg, accent) end
+    end
+end
+
+local function UpdateHUD(now, dt)
     local revCfg = Config.Revive or {}
     if revCfg.ShowReviveUI == false then
         ReviveOverlay.HideHUDOnly()
         return
     end
+    local p1Ctrl = SessionManager.GetP1()
+    if not (p1Ctrl and EnsureHUDBuilt(p1Ctrl)) then return end
+    ShowHUD()
 
     local isSplit = ViewportController.IsSplitScreenActive()
-    local rescuerPid = ActiveState.RescuerPid or 0
-    local p1Ctrl = SessionManager.GetP1()
+    local downedPid = ActiveState.DownedPid or 1
+    local rescuerPid = ActiveState.RescuerPid or ((downedPid == 0) and 1 or 0)
     local viewerPC = isSplit and SessionManager.GetController(rescuerPid) or p1Ctrl
     if not UObjectUtils.IsLive(viewerPC) then viewerPC = p1Ctrl end
-    if not (p1Ctrl and viewerPC) or not EnsureHUDBuilt(p1Ctrl) then return end
+    local x = ActiveState.Extra or {}
+    local frac = math.max(0.0, math.min(1.0, ActiveState.Progress or 0.0))
+    local boosting = ActiveState.InRange and ActiveState.Boosting
+    local mashing = x.Mashing == true
+    local accent = (boosting or mashing) and YELLOW or (ActiveState.InRange and CYAN or PINK)
+    local intro = GameUI.EaseOutBack((now - IntroAt) / INTRO_TIME)
 
-    if not ProjHUD.Visible then
-        pcall(function() ProjHUD.Widget:SetVisibility(3) end) -- SelfHitTestInvisible
-        ProjHUD.Visible = true
-        ProjHUD.LastColorMode = nil
-    end
-
-    local targetX, targetY, isOnScreen = ProjectDownedPosition(viewerPC, ActiveState.DownedPawn, isSplit, rescuerPid)
-    if ProjHUD.SmoothedPosX == nil or ProjHUD.SmoothedPosY == nil then
-        ProjHUD.SmoothedPosX = targetX
-        ProjHUD.SmoothedPosY = targetY
+    -- Marker
+    local tx, ty, onScreen, angle = PlaceMarker(viewerPC, ActiveState.DownedPawn, rescuerPid, isSplit)
+    if ProjHUD.SmoothedPosX == nil then
+        ProjHUD.SmoothedPosX, ProjHUD.SmoothedPosY = tx, ty
     else
-        local dx, dy = targetX - ProjHUD.SmoothedPosX, targetY - ProjHUD.SmoothedPosY
-        if (dx * dx + dy * dy) > (360.0 * 360.0) then
-            ProjHUD.SmoothedPosX = targetX
-            ProjHUD.SmoothedPosY = targetY
+        local ddx, ddy = tx - ProjHUD.SmoothedPosX, ty - ProjHUD.SmoothedPosY
+        if (ddx * ddx + ddy * ddy) > (420.0 * 420.0) then
+            ProjHUD.SmoothedPosX, ProjHUD.SmoothedPosY = tx, ty
         else
-            local stepDt = (type(dt) == "number" and dt > 0.0) and math.min(0.10, dt) or 0.016
-            local alpha = 1.0 - math.exp(-16.0 * stepDt)
-            ProjHUD.SmoothedPosX = ProjHUD.SmoothedPosX + dx * alpha
-            ProjHUD.SmoothedPosY = ProjHUD.SmoothedPosY + dy * alpha
+            local a = 1.0 - math.exp(-18.0 * math.min(0.10, math.max(0.001, dt or 0.016)))
+            ProjHUD.SmoothedPosX = ProjHUD.SmoothedPosX + ddx * a
+            ProjHUD.SmoothedPosY = ProjHUD.SmoothedPosY + ddy * a
         end
     end
-
-    if UObjectUtils.IsValid(ProjHUD.PosSlot) then
-        pcall(function() ProjHUD.PosSlot:SetPosition({ X = ProjHUD.SmoothedPosX, Y = ProjHUD.SmoothedPosY }) end)
+    pcall(function() ProjHUD.MarkerSlot:SetPosition({ X = ProjHUD.SmoothedPosX, Y = ProjHUD.SmoothedPosY }) end)
+    local beat = 1.0 + (boosting and 0.06 or 0.025) * math.abs(math.sin(now * (boosting and 9.0 or 4.2)))
+    local mScale = (0.6 + 0.4 * intro) * beat
+    pcall(function()
+        ProjHUD.Marker:SetRenderScale({ X = mScale, Y = mScale })
+        ProjHUD.Marker:SetRenderOpacity(math.min(1.0, (now - IntroAt) / INTRO_TIME))
+    end)
+    GameUI.Show(ProjHUD.ArrowLayer, not onScreen, false)
+    if not onScreen then
+        pcall(function() ProjHUD.ArrowLayer:SetRenderTransformAngle(angle) end)
     end
-
-    local accentCol = (ActiveState.InRange and ActiveState.IsHolding) and COLOR_FASTHOLD
-        or (ActiveState.InRange and COLOR_PROX or COLOR_WAITING)
-    local clamped = math.max(0.0, math.min(1.0, ActiveState.Progress or 0.0))
-
-    if UObjectUtils.IsValid(ProjHUD.SpinRingImg) then
-        local angle = ((now * (ActiveState.InRange and 130.0 or 45.0)) % 360.0)
-        pcall(function()
-            ProjHUD.SpinRingImg:SetRenderTransformAngle(angle)
-            ProjHUD.SpinRingImg:SetColorAndOpacity(accentCol)
-        end)
-    end
-    if UObjectUtils.IsValid(ProjHUD.RadialMID) then
-        for _, sp in ipairs(SCALAR_PROGRESS_PARAMS) do
-            pcall(function() ProjHUD.RadialMID:SetScalarParameterValue(GetCachedFName(sp), clamped) end)
-        end
-        ApplyColorToMID(ProjHUD.RadialMID, accentCol)
-    end
+    ApplyMarkerAccent(accent, now, ActiveState.InRange and (boosting and 260.0 or 120.0) or 40.0,
+        ProjHUD.ShowRadial and frac or 0.0)
     if UObjectUtils.IsValid(ProjHUD.HeartImg) then
-        local hScale = 1.0 + 0.14 * math.abs(math.sin(now * (ActiveState.InRange and 8.5 or 3.8)))
-        pcall(function()
-            ProjHUD.HeartImg:SetRenderScale({ X = hScale, Y = hScale })
-            ProjHUD.HeartImg:SetColorAndOpacity(accentCol)
-        end)
+        local hs = 1.0 + 0.16 * math.abs(math.sin(now * (ActiveState.InRange and 8.0 or 3.6)))
+        pcall(function() ProjHUD.HeartImg:SetRenderScale({ X = hs, Y = hs }) end)
     end
 
-    -- Refresh text and linear bar at ~20Hz to keep Slate FText churn low.
-    if (now - (ActiveState.LastUiUpdateAt or 0.0)) >= 0.045 then
-        ActiveState.LastUiUpdateAt = now
-        local who = (ActiveState.DownedPid == 0) and "P1 DOWN" or "P2 DOWN"
-        UITheme.SetText(ProjHUD.TitleText, who)
-        UITheme.SetText(ProjHUD.PctText, string.format("%d%%", math.floor(clamped * 100 + 0.5)))
+    -- Text at ~20 Hz
+    if (now - (ActiveState.LastUiUpdateAt or 0.0)) < 0.05 then return end
+    ActiveState.LastUiUpdateAt = now
 
-        local colorMode = (ActiveState.IsHolding and ActiveState.InRange) and "Hold"
-            or (ActiveState.InRange and "Prox" or "Wait")
-        if colorMode ~= ProjHUD.LastColorMode then
-            ProjHUD.LastColorMode = colorMode
-            if colorMode == "Hold" then
-                UITheme.SetOutlineColor(ProjHUD.Card, UITheme.Colors.Gold, 2.2)
-                UITheme.SetTextColor(ProjHUD.TitleText, UITheme.Colors.Gold)
-                UITheme.SetTextColor(ProjHUD.PctText, UITheme.Colors.Gold)
-                UITheme.SetFill(ProjHUD.FillBorder, UITheme.Colors.Gold)
-            elseif colorMode == "Prox" then
-                UITheme.SetOutlineColor(ProjHUD.Card, UITheme.Colors.Cyan, 2.0)
-                UITheme.SetTextColor(ProjHUD.TitleText, UITheme.Colors.Cyan)
-                UITheme.SetTextColor(ProjHUD.PctText, UITheme.Colors.Cyan)
-                UITheme.SetFill(ProjHUD.FillBorder, UITheme.Colors.Cyan)
-            else
-                UITheme.SetOutlineColor(ProjHUD.Card, UITheme.Colors.Magenta, 1.8)
-                UITheme.SetTextColor(ProjHUD.TitleText, UITheme.Colors.Magenta)
-                UITheme.SetTextColor(ProjHUD.PctText, UITheme.Colors.Gold)
-                UITheme.SetFill(ProjHUD.FillBorder, UITheme.Colors.Magenta)
-            end
-        end
+    local dTag, rTag = PlayerTag(downedPid), PlayerTag(rescuerPid)
+    local dist = ActiveState.DistMeters or 0.0
+    SetTextCached(ProjHUD.BadgeText, "Badge", dTag)
+    SetTextCached(ProjHUD.PctText, "Pct", string.format("%d", math.floor(frac * 100 + 0.5)))
 
-        local prompt
-        if colorMode == "Hold" then
-            prompt = "FAST REVIVING..."
-        elseif colorMode == "Prox" then
-            local rescuerUsesKB = (rescuerPid == 0 and InputRouting.OffsetGamepad == true)
-            prompt = rescuerUsesKB
-                and "HOLD [E / F] FAST REVIVE"
-                or  "HOLD [X / A] FAST REVIVE"
+    local danceOn = revCfg.DanceBoost ~= false
+    local rFamily = FamilyFor(rescuerPid)
+    if boosting then
+        GameUI.SetPrompt(ProjHUD.TagPrompt, nil)
+        GameUI.Show(ProjHUD.TagText, true)
+        SetTextCached(ProjHUD.TagText, "Tag", "GROOVE BOOST")
+        SetColorCached(ProjHUD.TagText, "TagCol", YELLOW, true)
+    elseif ActiveState.InRange and danceOn then
+        GameUI.Show(ProjHUD.TagText, false)
+        GameUI.SetPrompt(ProjHUD.TagPrompt, "Dance", rFamily, "DANCE TO SPEED UP")
+    else
+        GameUI.SetPrompt(ProjHUD.TagPrompt, nil)
+        GameUI.Show(ProjHUD.TagText, true)
+        SetTextCached(ProjHUD.TagText, "Tag", ActiveState.InRange and "REVIVING" or string.format("%.0fm", dist))
+        SetColorCached(ProjHUD.TagText, "TagCol", WHITE, true)
+    end
+
+    -- Banner: what the downed player can do, and what the partner is doing.
+    local bx, by = BannerPosition(downedPid, SessionManager.GetController(downedPid) or p1Ctrl, isSplit)
+    pcall(function() ProjHUD.BannerSlot:SetPosition({ X = bx, Y = by }) end)
+    local bScale = 0.85 + 0.15 * intro
+    pcall(function()
+        ProjHUD.Banner:SetRenderScale({ X = bScale, Y = bScale })
+        ProjHUD.Banner:SetRenderOpacity(math.min(1.0, (now - IntroAt) / INTRO_TIME))
+    end)
+
+    SetTextCached(ProjHUD.Title, "Title", isSplit and "YOU'RE DOWN" or (dTag .. " DOWN"))
+    SetColorCached(ProjHUD.Title, "TitleCol", PINK, true)
+    local you = isSplit and "YOU" or dTag
+    local statusStr
+    if boosting then
+        statusStr = string.format("%s IS DANCING %s BACK", rTag, you)
+    elseif ActiveState.InRange then
+        statusStr = string.format("%s IS REVIVING %s", rTag, you)
+    else
+        statusStr = string.format("%s IS %.0fm AWAY", rTag, dist)
+    end
+    SetTextCached(ProjHUD.Status, "Status", statusStr)
+
+    if x.SelfEnabled then
+        local dFamily = FamilyFor(downedPid)
+        local mashIn = tonumber(x.MashIn) or 0.0
+        if mashIn > 0.0 then
+            GameUI.SetPrompt(ProjHUD.Prompt, "Mash", dFamily, string.format("GET UP IN %d", math.ceil(mashIn)), true)
         else
-            local dist = ActiveState.DistMeters or 0.0
-            prompt = isOnScreen
-                and string.format("STEP IN RING (%.1fm)", dist)
-                or  string.format("OFF-SCREEN (%.1fm)", dist)
+            GameUI.SetPrompt(ProjHUD.Prompt, "Mash", dFamily, "MASH TO GET UP")
         end
-        UITheme.SetText(ProjHUD.PromptText, prompt)
-
-        pcall(function() ProjHUD.FillSlot:SetSize({ Value = math.max(0.001, clamped), SizeRule = 1 }) end)
-        pcall(function() ProjHUD.EmptySlot:SetSize({ Value = math.max(0.001, 1.0 - clamped), SizeRule = 1 }) end)
+        local ps = mashing and (1.0 + 0.10 * math.abs(math.sin(now * 22.0))) or 1.0
+        pcall(function() ProjHUD.Prompt.Box:SetRenderScale({ X = ps, Y = ps }) end)
+    else
+        GameUI.SetPrompt(ProjHUD.Prompt, nil)
     end
+
+    if TextCache.PlateAccent ~= accent then
+        TextCache.PlateAccent = accent
+        UITheme.SetOutlineColor(ProjHUD.Plate, accent, 2.0)
+        UITheme.SetFill(ProjHUD.Bar.Fill, accent)
+    end
+    SetBar(ProjHUD.Bar, frac)
 end
 
-function ReviveOverlay.SetState(downedPid, rescuerPid, downedPawn, progress, inRange, distMeters, isHolding, radius)
+-- Success: banner flips to the comeback line, marker and floor rings burst out.
+local function UpdateOutro(now)
+    local t = now - Outro.StartAt
+    if t >= OUTRO_TIME then
+        Outro.Active = false
+        ReviveOverlay.DestroyWorldRings()
+        ReviveOverlay.HideHUDOnly()
+        return
+    end
+    local burst = math.min(1.0, t / BURST_TIME)
+    if UObjectUtils.IsValid(RingWorld.OuterActor) then
+        if burst >= 1.0 then ReviveOverlay.DestroyWorldRings() else UpdateWorldRings(0.016, burst) end
+    end
+    if not UObjectUtils.IsValid(ProjHUD.Widget) then return end
+
+    local e = GameUI.EaseOutCubic(burst)
+    local ms = 1.0 + 0.6 * e
+    pcall(function()
+        ProjHUD.Marker:SetRenderScale({ X = ms, Y = ms })
+        ProjHUD.Marker:SetRenderOpacity(1.0 - e)
+    end)
+    ApplyMarkerAccent(YELLOW, now, 0.0, 1.0)
+
+    local pop = GameUI.EaseOutBack(math.min(1.0, t / 0.26))
+    local bs = 1.18 - 0.18 * pop
+    local fade = (t > OUTRO_TIME - 0.45) and math.max(0.0, (OUTRO_TIME - t) / 0.45) or 1.0
+    pcall(function()
+        ProjHUD.Banner:SetRenderScale({ X = bs, Y = bs })
+        ProjHUD.Banner:SetRenderOpacity(fade)
+    end)
+end
+
+function ReviveOverlay.SetState(downedPid, rescuerPid, downedPawn, progress, inRange, distMeters, boosting, radius, extra)
+    if Outro.Active then return end
     ActiveState.Active = UObjectUtils.IsLive(downedPawn)
     ActiveState.DownedPid = downedPid
     ActiveState.RescuerPid = rescuerPid
@@ -1023,11 +1184,66 @@ function ReviveOverlay.SetState(downedPid, rescuerPid, downedPawn, progress, inR
     ActiveState.Progress = progress or 0.0
     ActiveState.InRange = (inRange == true)
     ActiveState.DistMeters = distMeters or 0.0
-    ActiveState.IsHolding = (isHolding == true)
+    ActiveState.Boosting = (boosting == true)
     ActiveState.Radius = radius or 210.0
+    ActiveState.Extra = extra or {}
 end
 
+function ReviveOverlay.OnDowned(pid)
+    Outro.Active = false
+    IntroAt = os.clock()
+    TextCache = {}
+    ProjHUD.SmoothedPosX = nil
+    ProjHUD.SmoothedPosY = nil
+end
+
+function ReviveOverlay.OnRevived(pid, pawn, bySelf, invulnDur)
+    local revCfg = Config.Revive or {}
+    if revCfg.ShowReviveUI == false or not UObjectUtils.IsValid(ProjHUD.Widget) then
+        ReviveOverlay.Destroy()
+        return
+    end
+    Outro.Active = true
+    Outro.StartAt = os.clock()
+    Outro.BySelf = bySelf == true
+    Outro.Pid = pid
+    ActiveState.Active = false
+
+    local isSplit = ViewportController.IsSplitScreenActive()
+    local other = PlayerTag((pid == 0) and 1 or 0)
+    UITheme.SetText(ProjHUD.Title, "BACK IN THE GROOVE")
+    UITheme.SetTextColor(ProjHUD.Title, YELLOW)
+    if bySelf then
+        UITheme.SetText(ProjHUD.Status, isSplit and "YOU GOT UP ON YOUR OWN" or (PlayerTag(pid) .. " GOT UP ON THEIR OWN"))
+    else
+        UITheme.SetText(ProjHUD.Status, "REVIVED BY " .. other)
+    end
+    GameUI.SetPrompt(ProjHUD.Prompt, nil)
+    UITheme.SetOutlineColor(ProjHUD.Plate, YELLOW, 2.4)
+    UITheme.SetFill(ProjHUD.Bar.Fill, YELLOW)
+    SetBar(ProjHUD.Bar, 1.0)
+    TextCache = {}
+end
+
+function ReviveOverlay.OnTeamWipe()
+    ReviveOverlay.Destroy()
+end
+
+-- Test hooks
+ReviveOverlay._HUD = function() return ProjHUD, ActiveState, Outro end
+
 function ReviveOverlay.TickFrame(dt)
+    local now = os.clock()
+    if Outro.Active then
+        if not SessionManager.IsSafeForGameplayHooks() or InputRouting.IsGamePaused()
+            or SessionManager.State.IsInCutscene or SessionManager.IsLevelEndActive() then
+            Outro.Active = false
+            ReviveOverlay.Hide()
+            return
+        end
+        UpdateOutro(now)
+        return
+    end
     if not ActiveState.Active then return end
     if not SessionManager.IsSafeForGameplayHooks() or not UObjectUtils.IsLive(ActiveState.DownedPawn) then
         ReviveOverlay.Hide()
@@ -1040,9 +1256,8 @@ function ReviveOverlay.TickFrame(dt)
         ReviveOverlay.HideHUDOnly()
         return
     end
-    local now = os.clock()
     UpdateWorldRings(dt)
-    UpdateProjectedHUD(now, dt)
+    UpdateHUD(now, dt)
 end
 
 return ReviveOverlay

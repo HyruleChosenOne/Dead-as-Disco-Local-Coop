@@ -1571,7 +1571,7 @@ function InputRouting.TryOpenDiveBarStationForP2()
     if cosSt then
         for _, st in pairs(cosSt) do
             if UObjectUtils.IsLive(st) and UObjectUtils.GetDistanceSq(p2Pawn, st) <= maxSq then
-                if Callbacks.OpenP2Menu then Callbacks.OpenP2Menu(1, 2) end -- Tab 1 (Character), Sub 2 (Outfits)
+                if Callbacks.OpenP2Menu then Callbacks.OpenP2Menu("style", "jacket") end
                 return true
             end
         end
@@ -1580,7 +1580,7 @@ function InputRouting.TryOpenDiveBarStationForP2()
     if skSt then
         for _, st in pairs(skSt) do
             if UObjectUtils.IsLive(st) and UObjectUtils.GetDistanceSq(p2Pawn, st) <= maxSq then
-                if Callbacks.OpenP2Menu then Callbacks.OpenP2Menu(2, 1) end -- Tab 2 (Boss Skills)
+                if Callbacks.OpenP2Menu then Callbacks.OpenP2Menu("skills") end
                 return true
             end
         end

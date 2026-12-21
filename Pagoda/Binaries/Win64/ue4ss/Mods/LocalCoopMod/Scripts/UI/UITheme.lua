@@ -711,17 +711,37 @@ end
 -- NATIVE FMOD UI / GAMEPLAY AUDIO CUES (WITH SOUNDBASE FALLBACK)
 -- ============================================================================
 
+local FMOD_UI = "/Game/FMOD/Events/SFX/UI/"
+local function FmodUI(rel)
+    return FMOD_UI .. rel .. "." .. rel:match("([^/]+)$")
+end
+
+-- The station menus' own sounds, so P2's menu sounds exactly like P1's.
 local FMOD_EVENT_PATHS = {
-    Hover      = "/Game/FMOD/Events/SFX/UI/Cosmetics/SFX_UI_Cosmetic_Hover.SFX_UI_Cosmetic_Hover",
-    Confirm    = "/Game/FMOD/Events/SFX/UI/Cosmetics/SFX_UI_Cosmetic_Equip.SFX_UI_Cosmetic_Equip",
-    Tab        = "/Game/FMOD/Events/SFX/UI/Cosmetics/SFX_UI_Cosmetic_TabSelect.SFX_UI_Cosmetic_TabSelect",
-    Back       = "/Game/FMOD/Events/SFX/UI/Cosmetics/SFX_UI_Cosmetic_Exit.SFX_UI_Cosmetic_Exit",
-    Open       = "/Game/FMOD/Events/SFX/UI/Skill_Tree/SFX_UI_SkillTree_Open.SFX_UI_SkillTree_Open",
-    Close      = "/Game/FMOD/Events/SFX/UI/Skill_Tree/SFX_UI_SkillTree_Close.SFX_UI_SkillTree_Close",
-    Downed     = "/Game/FMOD/Events/SFX/UI/SFXE_UI_FeverBar_Empty.SFXE_UI_FeverBar_Empty",
-    Revive     = "/Game/FMOD/Events/SFX/CIN/Intro_Cinematic/SFX_CIN_ZapRevive.SFX_CIN_ZapRevive",
-    ReviveHeal = "/Game/FMOD/Events/SFX/ITEM/SFXE_ITEM_HealPack_Fat.SFXE_ITEM_HealPack_Fat",
-    Join       = "/Game/FMOD/Events/SFX/UI/SFXE_UI_Perfect_PopUp.SFXE_UI_Perfect_PopUp",
+    Hover       = FmodUI("Cosmetics/SFX_UI_Cosmetic_Hover"),
+    Confirm     = FmodUI("Cosmetics/SFX_UI_Cosmetic_Select"),
+    Equip       = FmodUI("Cosmetics/SFX_UI_Cosmetic_Equip"),
+    Tab         = FmodUI("Cosmetics/SFX_UI_Cosmetic_TabSelect"),
+    Category    = FmodUI("Cosmetics/SFX_UI_Cosmetic_TabHover"),
+    Back        = FmodUI("Cosmetics/SFX_UI_Cosmetic_Exit"),
+    Open        = FmodUI("SFXE_UI_Settings_IN"),
+    Close       = FmodUI("SFXE_UI_Settings_OUT"),
+    PlaceSkill  = FmodUI("SkillTreeAbilityPanel/SFX_UI_SkillTreeAbilityPanel_PlaceAbility"),
+    PlaceDance  = FmodUI("DanceEquipPanel/SFX_UI_DanceMoveEquip_PlaceDance"),
+    UpgradeOn   = FmodUI("Skill_Tree/SFX_UI_SkillTree_Node_Equip"),
+    UpgradeOff  = FmodUI("Skill_Tree/SFX_UI_SkillTree_Node_Refund"),
+    Option      = FmodUI("SFXE_UI_MainMenu_Click"),
+    ListHover   = FmodUI("SFXE_UI_ListItem_Hover"),
+    Denied      = FmodUI("SFX_UI_IdolAbility_NotReady"),
+    Toast       = FmodUI("Dialogue/SFX_UI_Dialogue_Appear"),
+    Downed      = FmodUI("SFXE_UI_FeverBar_Empty"),
+    ReviveStart = FmodUI("Hold_Counter/SFX_UI_HoldCounter_Start"),
+    ReviveTick  = FmodUI("Hold_Counter/SFX_UI_HoldCounter_Tick"),
+    ReviveDone  = FmodUI("Hold_Counter/SFX_UI_HoldCounter_End_Perfect"),
+    ReviveLost  = FmodUI("Hold_Counter/SFX_UI_HoldCounter_End"),
+    Revive      = "/Game/FMOD/Events/SFX/CIN/Intro_Cinematic/SFX_CIN_ZapRevive.SFX_CIN_ZapRevive",
+    ReviveHeal  = "/Game/FMOD/Events/SFX/ITEM/SFXE_ITEM_HealPack_Fat.SFXE_ITEM_HealPack_Fat",
+    Join        = FmodUI("SFXE_UI_Perfect_PopUp"),
 }
 
 local CachedFMODStatics = nil
@@ -740,6 +760,12 @@ local SOUND_PATTERNS = {
 
 local SOUND_PITCH = {
     Hover = 1.08, Confirm = 1.00, Tab = 1.15, Back = 0.90, Open = 1.04, Close = 0.88,
+}
+
+-- Kinds without a generic SoundBase fallback; a missing FMOD event just stays silent.
+local SOUND_FALLBACK_KIND = {
+    Equip = "Confirm", Category = "Tab", PlaceSkill = "Confirm", PlaceDance = "Confirm",
+    UpgradeOn = "Confirm", UpgradeOff = "Back", Option = "Confirm", ListHover = "Hover",
 }
 
 local function TryPlayFMODEvent(kind, world)
@@ -820,11 +846,13 @@ function UITheme.PlayUISound(kind, enabled)
 
         local gs = UObjectUtils.GetGameplayStatics()
         if not UObjectUtils.IsValid(gs) then return end
+        local baseKind = SOUND_FALLBACK_KIND[kind] or kind
+        if not SOUND_PATTERNS[baseKind] then return end
         local sounds = DiscoverUISounds()
-        local snd = (sounds and sounds[kind]) or (sounds and sounds.Fallback)
+        local snd = (sounds and sounds[baseKind]) or (sounds and sounds.Fallback)
         if not UObjectUtils.IsValid(snd) then return end
-        local vol = (kind == "Hover") and 0.42 or 0.62
-        local pitch = SOUND_PITCH[kind] or 1.0
+        local vol = (baseKind == "Hover") and 0.42 or 0.62
+        local pitch = SOUND_PITCH[baseKind] or 1.0
         gs:PlaySound2D(world, snd, vol, pitch, 0.0, nil, nil, true)
     end)
 end
