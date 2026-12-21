@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/header_logo.png" alt="Dead as Disco - Local Co-op" width="540" />
+  <img src="assets/header.png" alt="Dead as Disco - Local Co-op" />
 </p>
 
 <h1 align="center">Dead as Disco - Local Co-op</h1>
@@ -7,6 +7,10 @@
 <p align="center">
   2-player local co-op for <strong>Dead as Disco</strong>, built on RE-UE4SS.<br/>
   Version <strong>1.1.0</strong> · Game on Unreal Engine 5.8 (Winter Lights Update) · RE-UE4SS v4.0.0+
+</p>
+
+<p align="center">
+  <img src="assets/p2-menu-framed.png" alt="The Player 2 menu, styled like the game's Cosmetics station" width="640" />
 </p>
 
 ---
