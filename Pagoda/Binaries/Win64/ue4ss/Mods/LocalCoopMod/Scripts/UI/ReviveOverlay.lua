@@ -1073,6 +1073,15 @@ local function UpdateHUD(now, dt)
         pcall(function() ProjHUD.HeartImg:SetRenderScale({ X = hs, Y = hs }) end)
     end
 
+    -- Banner placement in the downed player's view, animated every frame.
+    local bx, by = BannerPosition(downedPid, SessionManager.GetController(downedPid) or p1Ctrl, isSplit)
+    local bScale = 0.85 + 0.15 * intro
+    pcall(function()
+        ProjHUD.BannerSlot:SetPosition({ X = bx, Y = by })
+        ProjHUD.Banner:SetRenderScale({ X = bScale, Y = bScale })
+        ProjHUD.Banner:SetRenderOpacity(math.min(1.0, (now - IntroAt) / INTRO_TIME))
+    end)
+
     -- Text at ~20 Hz
     if (now - (ActiveState.LastUiUpdateAt or 0.0)) < 0.05 then return end
     ActiveState.LastUiUpdateAt = now
@@ -1089,24 +1098,20 @@ local function UpdateHUD(now, dt)
         GameUI.Show(ProjHUD.TagText, true)
         SetTextCached(ProjHUD.TagText, "Tag", "GROOVE BOOST")
         SetColorCached(ProjHUD.TagText, "TagCol", YELLOW, true)
-    elseif ActiveState.InRange and danceOn then
+    elseif ActiveState.InRange and danceOn and rFamily ~= "Keyboard" then
         GameUI.Show(ProjHUD.TagText, false)
         GameUI.SetPrompt(ProjHUD.TagPrompt, "Dance", rFamily, "DANCE TO SPEED UP")
+    elseif ActiveState.InRange and danceOn then
+        GameUI.SetPrompt(ProjHUD.TagPrompt, nil)
+        GameUI.Show(ProjHUD.TagText, true)
+        SetTextCached(ProjHUD.TagText, "Tag", "DANCE TO SPEED UP")
+        SetColorCached(ProjHUD.TagText, "TagCol", WHITE, true)
     else
         GameUI.SetPrompt(ProjHUD.TagPrompt, nil)
         GameUI.Show(ProjHUD.TagText, true)
         SetTextCached(ProjHUD.TagText, "Tag", ActiveState.InRange and "REVIVING" or string.format("%.0fm", dist))
         SetColorCached(ProjHUD.TagText, "TagCol", WHITE, true)
     end
-
-    -- Banner: what the downed player can do, and what the partner is doing.
-    local bx, by = BannerPosition(downedPid, SessionManager.GetController(downedPid) or p1Ctrl, isSplit)
-    pcall(function() ProjHUD.BannerSlot:SetPosition({ X = bx, Y = by }) end)
-    local bScale = 0.85 + 0.15 * intro
-    pcall(function()
-        ProjHUD.Banner:SetRenderScale({ X = bScale, Y = bScale })
-        ProjHUD.Banner:SetRenderOpacity(math.min(1.0, (now - IntroAt) / INTRO_TIME))
-    end)
 
     SetTextCached(ProjHUD.Title, "Title", isSplit and "YOU'RE DOWN" or (dTag .. " DOWN"))
     SetColorCached(ProjHUD.Title, "TitleCol", PINK, true)

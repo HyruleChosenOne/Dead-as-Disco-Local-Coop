@@ -226,6 +226,12 @@ test("P2 menu builds, pages its grid, equips, steps options and confirms leaving
     S.Cursor = 1
     M.Navigate(-1, 0)
     assert(steps[1] == -1, "left on Screen steps the mode backwards")
+    local cfgRevive = require("config").Revive
+    for i, it in ipairs(S.Items) do if it.Name == "Get up alone" then S.Cursor = i end end
+    local before = cfgRevive.SelfReviveEnabled ~= false
+    M.Navigate(1, 0)
+    assert((cfgRevive.SelfReviveEnabled ~= false) == not before, "Get up alone toggles the revive setting")
+    M.Navigate(1, 0)
 
     local leave
     for i, it in ipairs(S.Items) do if it.Kind == "danger" then leave = i end end
@@ -266,6 +272,8 @@ test("Revive: partner proximity, dance boost and get-up mash all fill the bar, t
     pawn1.GetHealth = function() return 80.0 end
     pawn1.GetMaxHealth = function() return 100.0 end
     pawn1.K2_GetActorLocation = function() return { X = 300.0, Y = 0.0, Z = 100.0 } end
+    local noMontage = { GetAnimInstance = function() return nil end }
+    pawn1.Mesh = noMontage
     pawn2.K2_GetActorLocation = function() return { X = 0.0, Y = 0.0, Z = 100.0 } end
     local RSmod = nil
     local asc1, asc2 = Fake("ASC1"), Fake("ASC2")
@@ -352,6 +360,15 @@ test("Revive: partner proximity, dance boost and get-up mash all fill the bar, t
     local boosted = st.ReviveProgress - walk
     assert(boosted > 0.2, "dancing speeds the revive up, gained " .. boosted)
     assert(Active.Boosting, "boost shown on the HUD")
+
+    -- Dancing with any key counts: the rescuer's dance montage is enough.
+    st.LastDanceAt = -10.0
+    local montage = { GetFName = function() return { ToString = function() return "AM_Player_Dance_Groovy" end } end }
+    pawn1.Mesh = { GetAnimInstance = function() return { GetCurrentActiveMontage = function() return montage end } end }
+    local p0 = st.ReviveProgress
+    step(1)
+    assert(Active.Boosting and st.ReviveProgress - p0 > 0.05, "dance montage boosts the revive")
+    pawn1.Mesh = noMontage
 
     -- Partner leaves; downed player mashes once the lock expires.
     dist2 = 2000.0 * 2000.0

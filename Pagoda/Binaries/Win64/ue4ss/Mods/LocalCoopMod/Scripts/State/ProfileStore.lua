@@ -129,6 +129,9 @@ local function ExtractStartupPrefs(data)
         CustomFOVEnabled = data.CustomFOVEnabled,
         CustomFOV = data.CustomFOV,
         DynamicSharedCameraEnabled = data.DynamicSharedCameraEnabled,
+        AutoLeashEnabled = data.AutoLeashEnabled,
+        SelfReviveEnabled = data.SelfReviveEnabled,
+        DanceBoost = data.DanceBoost,
     }
 end
 
@@ -425,6 +428,7 @@ function ProfileStore.SaveP2Profile(extraFields)
                 "TintMode", "TintPaletteIndex", "ScreenMode", "LastSplitScreenMode",
                 "HUDSharedScale", "ShowSharedPlayerCircles", "ExperimentalEnabled",
                 "CustomFOVEnabled", "CustomFOV", "DynamicSharedCameraEnabled",
+                "AutoLeashEnabled", "SelfReviveEnabled", "DanceBoost",
             }) do
                 if extraFields[fieldName] ~= nil then
                     existing[fieldName] = extraFields[fieldName]
@@ -500,6 +504,9 @@ function ProfileStore.SaveP2Profile(extraFields)
         CustomFOVEnabled = PickBool(extraFields and extraFields.CustomFOVEnabled, vpCfg.CustomFOVEnabled == true),
         CustomFOV = (extraFields and tonumber(extraFields.CustomFOV)) or vpCfg.CustomFOV or 90.0,
         DynamicSharedCameraEnabled = PickBool(extraFields and extraFields.DynamicSharedCameraEnabled, vpCfg.EnableDynamicSharedCamera ~= false),
+        AutoLeashEnabled = PickBool(extraFields and extraFields.AutoLeashEnabled, true),
+        SelfReviveEnabled = PickBool(extraFields and extraFields.SelfReviveEnabled, true),
+        DanceBoost = PickBool(extraFields and extraFields.DanceBoost, true),
     }
 
     local okWrite = Json.WriteFile(profilePath, payload)

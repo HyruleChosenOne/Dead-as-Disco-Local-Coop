@@ -1050,6 +1050,20 @@ local function PollRescuerDance(rescuerPid, rescuerCtrl, st, now)
     end
 end
 
+-- Dance moves play AM_Player_Dance_* / AM_Player_Emote_* montages, whatever key they are bound to.
+local function IsPawnDancing(pawn)
+    local dancing = false
+    pcall(function()
+        local ai = pawn.Mesh:GetAnimInstance()
+        if not UObjectUtils.IsValid(ai) then return end
+        local m = ai:GetCurrentActiveMontage()
+        if not UObjectUtils.IsValid(m) then return end
+        local n = m:GetFName():ToString():lower()
+        dancing = (n:find("am_player_dance_", 1, true) ~= nil) or (n:find("am_player_emote_", 1, true) ~= nil)
+    end)
+    return dancing
+end
+
 local function DownedMashed(downedPid, downedCtrl)
     if not UObjectUtils.IsLive(downedCtrl) then return false end
     local key = UsesKeyboard(downedPid) and "SpaceBar" or "Gamepad_FaceButton_Bottom"
@@ -1259,8 +1273,9 @@ function ReviveSystem.Tick(now)
     end)
     local inRange = (d2 <= radius * radius)
     local distMeters = (d2 < math.huge) and (math.sqrt(d2) / 100.0) or 0.0
-    local dancing = revCfg.DanceBoost ~= false
-        and (now - (st.LastDanceAt or -10.0)) <= (tonumber(revCfg.DanceBoostWindow) or 1.3)
+    local danceOn = revCfg.DanceBoost ~= false
+    if danceOn and inRange and IsPawnDancing(rPawn) then st.LastDanceAt = now end
+    local dancing = danceOn and (now - (st.LastDanceAt or -10.0)) <= (tonumber(revCfg.DanceBoostWindow) or 1.3)
     local boosting = inRange and dancing
 
     local reviveDur = math.max(0.4, tonumber(revCfg.ReviveDuration or revCfg.ReviveProximityDuration) or 2.0)

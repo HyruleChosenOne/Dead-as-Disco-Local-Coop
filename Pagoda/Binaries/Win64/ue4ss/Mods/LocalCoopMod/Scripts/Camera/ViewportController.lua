@@ -489,7 +489,8 @@ function ViewportController.StepScreenMode(delta)
         ViewportController.LastSplitScreenMode = ViewportController.CurrentScreenMode
     end
     if Callbacks.SaveProfile then UObjectUtils.SafeCall("Viewport.Save", Callbacks.SaveProfile) end
-    ViewportController.ApplyScreenMode(ViewportController.CurrentScreenMode, false)
+    -- In the Dive Bar "Shared" is stored for stages while the bar itself stays split.
+    ViewportController.ApplyScreenMode(ViewportController.CurrentScreenMode, true)
 end
 
 function ViewportController.EnterCutsceneFullscreen(reason)

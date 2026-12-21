@@ -49,6 +49,9 @@ local function SaveP2Profile()
         CustomFOVEnabled = ViewportController.CustomFOVEnabled,
         CustomFOV = ViewportController.CustomFOV,
         DynamicSharedCameraEnabled = ViewportController.DynamicSharedCameraEnabled,
+        AutoLeashEnabled = SessionManager.State.AutoLeashEnabled == true,
+        SelfReviveEnabled = (Config.Revive and Config.Revive.SelfReviveEnabled ~= false),
+        DanceBoost = (Config.Revive and Config.Revive.DanceBoost ~= false),
     })
 end
 
@@ -290,6 +293,15 @@ ProfileStore.Init(Config, {
         end
         if type(prefs.DynamicSharedCameraEnabled) == "boolean" then
             ViewportController.DynamicSharedCameraEnabled = prefs.DynamicSharedCameraEnabled
+        end
+        if type(prefs.AutoLeashEnabled) == "boolean" then
+            -- Config too: SessionManager.Init reads it after the profile loads at boot.
+            if Config.Session then Config.Session.AutoLeashEnabled = prefs.AutoLeashEnabled end
+            SessionManager.State.AutoLeashEnabled = prefs.AutoLeashEnabled
+        end
+        if Config.Revive then
+            if type(prefs.SelfReviveEnabled) == "boolean" then Config.Revive.SelfReviveEnabled = prefs.SelfReviveEnabled end
+            if type(prefs.DanceBoost) == "boolean" then Config.Revive.DanceBoost = prefs.DanceBoost end
         end
     end,
 })

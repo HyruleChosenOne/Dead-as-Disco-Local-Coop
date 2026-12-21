@@ -416,9 +416,11 @@ local function OptionItems(items)
     end
 
     local mode = ViewportController.CurrentScreenMode or 0
-    local modeNames = { [0] = "Split  (top / bottom)", [1] = "Split  (side by side)", [2] = "Shared camera" }
+    local inBar = not State.MatchMode
+    local modeNames = { [0] = "Split  (top / bottom)", [1] = "Split  (side by side)",
+        [2] = inBar and "Shared  (in stages)" or "Shared camera" }
     Cycle("Screen", modeNames[mode] or ViewportController.GetScreenModeLabel(),
-        "How the screen is shared. The Dive Bar always uses split screen.",
+        "How the screen is shared. The Dive Bar always stays split; the shared camera takes over in stages.",
         function(d) ViewportController.StepScreenMode(d) end)
 
     Cycle("Field of view", ViewportController.GetFOVModeLabel(),
@@ -446,6 +448,14 @@ local function OptionItems(items)
             end
             if Callbacks.SaveProfile then UObjectUtils.SafeCall("Menu.SaveCircles", Callbacks.SaveProfile) end
         end)
+
+    local revCfg = Config.Revive or {}
+    Toggle("Get up alone", revCfg.SelfReviveEnabled ~= false,
+        "A downed player can mash to get back up without help after a few seconds, with less health.",
+        function() if Config.Revive then Config.Revive.SelfReviveEnabled = not (Config.Revive.SelfReviveEnabled ~= false) end end)
+    Toggle("Dance to revive faster", revCfg.DanceBoost ~= false,
+        "Dancing next to a downed partner speeds up the revive.",
+        function() if Config.Revive then Config.Revive.DanceBoost = not (Config.Revive.DanceBoost ~= false) end end)
 
     if not State.MatchMode then
         Toggle("Keep Player 2 close", SessionManager.State.AutoLeashEnabled == true,
@@ -527,8 +537,10 @@ local function RebuildModel(selectEquipped)
 
     State.Strip = BuildStrip(State.TabId)
     local ci = State.CatIndex[State.TabId] or 1
-    if ci < 1 or ci > #State.Strip then ci = 1 end
-    State.CatIndex[State.TabId] = ci
+    if ci < 1 or ci > #State.Strip then
+        ci = 1
+        if not State.MatchMode then State.CatIndex[State.TabId] = ci end
+    end
     local cat = State.Strip[ci]
     State.Category = cat
     State.Context = nil

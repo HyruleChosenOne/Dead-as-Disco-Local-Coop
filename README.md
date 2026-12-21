@@ -31,7 +31,7 @@
 | Connect Player 2 | Hold `L3 + R3` | `F6` |
 | Open / close Player 2 menu | P2 `Select / View` | `F2` |
 | Change screen mode | P2 Menu → Options | `F9` |
-| Revive teammate | Stand in the ring, dance (`D-pad`) to speed up | Stand in the ring, dance (`1`-`4`) to speed up |
+| Revive teammate | Stand in the ring, dance (`D-pad`) to speed up | Stand in the ring, dancing speeds it up |
 | Get up while downed | Mash `A` | Mash `Space` |
 | Disconnect Player 2 | P2 Menu → Options | P2 Menu → Options |
 
@@ -50,7 +50,7 @@ In the Player 2 menu: `LB` / `RB` switch tabs, `LT` / `RT` switch categories, `A
 
 ## Configuration
 
-Most options (screen mode, field of view, HUD size, controller setup) can be changed in **P2 Menu → Options**. Revive timings, dance boost and getting up alone are under `Revive` in
+Most options (screen mode, field of view, HUD size, revive options, controller setup) can be changed in **P2 Menu → Options** and are remembered between sessions. Revive timings are under `Revive` in
 `Pagoda\Binaries\Win64\ue4ss\Mods\LocalCoopMod\Scripts\config.lua`.
 
 ## Troubleshooting
